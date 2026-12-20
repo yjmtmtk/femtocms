@@ -12,6 +12,7 @@ The activity log opens to the people who write, and every write can say why. Con
 - **Media rows record their file's collection.** Rows of `media.copy`, `media.update`, `media.replace`, `media.restore_version`, `media.trash`, `media.restore`, `media.delete` and `trash.empty` used to leave `collection` empty, so `collection=news` found no media rows. They hold the file's collection now (empty for a public file). The upgrade fills the rows already written from the files still stored; a row whose file was already gone shows `collection: null` and only managers and admins see it.
 - **An activity row has `message`** (`null` when none was given), and so does a revision: the message of the save that replaced that version. `femtocms activity` has the columns `at, user, via, action, target, message`, and `entries revisions` has `replacedAt, replacedBy, message, authoredBy, status, title, id` (`replacedBy` and `authoredBy` swapped places).
 - **CORS allows `Femtocms-Message`.**
+- **An invite returns `invitation`, not `message`.** MCP `invite_user` returns `{ user, keyId, invitation }` and `femtocms keys create --invite --json` prints `{ key, info, invitation }`: `message` now means the reason of a write, and the note holds the new key.
 
 ### Added
 
@@ -38,6 +39,7 @@ The activity log opens to the people who write, and every write can say why. Con
 - Contributors and editors can now read the activity log of the collections they may read (femtocms activity, GET /api/activity, MCP list_activity), with names and messages but without keyId or connection. Tell your team. Readers and submitters still get 403.
 - Scripts that send Femtocms-Message must percent-encode it as UTF-8 (encodeURIComponent; a literal % is %25). A raw non-ASCII or broken % value, an empty or multi-line message, one over 500 characters, a message on a read or on a request that records nothing, and any message from a submitter key are refused.
 - Media uploads (media.upload) and alt-text edits (media.update with detail.alt) are now in the activity log: scripts that count log rows by action will see them.
+- The invitation note that invites return (with the new key) is now the field invitation instead of message, over the HTTP API, MCP invite_user and the CLI's --json output, so it is never mistaken for a write's message. Update scripts that read it.
 
 Run `femtocms upgrade`: the database version goes from 14 to 15.
 

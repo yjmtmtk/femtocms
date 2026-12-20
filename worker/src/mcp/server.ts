@@ -153,7 +153,7 @@ const PRUNE_NOTE = "prune_media finds media no entry uses: show the list to the 
 const PERMANENT_NOTE =
   "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).";
 const PEOPLE_NOTE =
-  "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
+  "invite_user returns invitation, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
   "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys; invite_user with the same name brings them back.";
 const MESSAGE_NOTE =
@@ -937,7 +937,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
   registerWrite(server, ctx, "invite_user", {
     description:
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
-      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
+      "Returns { user, keyId, invitation }: invitation is a short note with the new key for that person; send it only to them. " +
       "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     inputSchema: {
@@ -951,7 +951,7 @@ function registerPeopleTools(server: McpServer, mcpCtx: Ctx, rights: McpRights):
       ),
       expiresAt: z.string().optional().describe("When the new key stops working: a date (ends that UTC day) or a date-time with a zone, in the future. Leave out for a key that never expires."),
       limits: z.array(z.string()).optional().describe("Write limits of the new key, such as [\"5/minute\", \"100/day\"] (per: minute, hour, day, month or year; up to three). Leave out for none."),
-      website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to message."),
+      website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to the invitation."),
       replace: z.boolean().optional().describe(
         "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
       ),

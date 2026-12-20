@@ -95,7 +95,7 @@ describe("authentication", () => {
 
 const TRASH_NOTE = "empty_trash deletes everything in the trash for good and asks for no confirmation: call it only when the person asked to empty the trash.";
 const PEOPLE_NOTE =
-  "invite_user returns message, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
+  "invite_user returns invitation, a short note with the person's new key: send it only to that person (for example by email with your own tools) and never put it anywhere public. " +
   "Re-inviting someone gives them a new key and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
   "remove_user revokes all of their keys; invite_user with the same name brings them back.";
 
@@ -741,7 +741,7 @@ describe("roles", () => {
     expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
     expect(tool("invite_user").description).toBe(
       "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new key (their role never changes here; use update_user). " +
-      "Returns { user, keyId, message }: message is a short note with the new key for that person; send it only to them. " +
+      "Returns { user, keyId, invitation }: invitation is a short note with the new key for that person; send it only to them. " +
       "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       "Only managers, editors and contributors can be invited here, by anyone (admins too); admins, readers and submitters are managed with the CLI or the HTTP API.",
     );
@@ -866,18 +866,19 @@ describe("roles", () => {
     const client = await connect(await managerKey());
     const invited = await call(client, "invite_user", { user: "Tanaka", website: "https://cafe.example.com" });
     expect(invited.isError).toBeUndefined();
-    const { user, keyId, message } = invited.structuredContent;
+    const { user, keyId, invitation } = invited.structuredContent;
+    expect(Object.keys(invited.structuredContent).sort()).toEqual(["invitation", "keyId", "user"]);
     expect(user).toMatchObject({ name: "Tanaka", role: "editor", removedAt: null });
     expect(keyId).toMatch(/^k_/);
-    expect(message).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
-    expect(message).toContain(`as Tanaka (editor)`);
-    const key1 = /^Key: +(\S+)$/m.exec(message)![1]!;
+    expect(invitation).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
+    expect(invitation).toContain(`as Tanaka (editor)`);
+    const key1 = /^Key: +(\S+)$/m.exec(invitation)![1]!;
     expect(await toolNames(await connect(key1))).toEqual(editorTools);
 
     const again = (await call(client, "invite_user", { user: "Tanaka" })).structuredContent;
     expect(again.user).toMatchObject({ id: user.id, role: "editor" });
     expect(again.keyId).not.toBe(keyId);
-    const key2 = /^Key: +(\S+)$/m.exec(again.message)![1]!;
+    const key2 = /^Key: +(\S+)$/m.exec(again.invitation)![1]!;
     expect(key2).not.toBe(key1);
 
     expect((await call(client, "update_user", { user: "Tanaka", role: "manager" })).structuredContent.user).toMatchObject({ id: user.id, role: "manager" });

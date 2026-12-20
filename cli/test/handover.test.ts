@@ -119,29 +119,29 @@ describe("keys create --invite", () => {
   }
   const posts = <T extends { method: string }>(calls: T[]) => calls.filter((c) => c.method === "POST");
 
-  it("returns key, info and the message for the user's role, without the caller's key", async () => {
+  it("returns key, info and the invitation for the user's role, without the caller's key", async () => {
     const s = server();
     const r = await keysCreate(s.client, "hana", { invite: true });
     expect(posts(s.calls)).toEqual([{ method: "POST", path: "/api/users/hana/keys", json: undefined }]);
     expect(r.key).toBe(NEW_KEY);
     expect(r.info).toEqual(info);
-    expect(r.message).toContain('femtocms CMS "Cafe Demo", as Hana (contributor).');
-    expect(r.message).toContain(`CMS:     https://cms.example.com\n`);
-    expect(r.message).toContain(`https://unpkg.com/femtocms@${VERSION}/docs/reference.md`);
-    expect(r.message).not.toMatch(/Claude Code|claude mcp add/);
-    expect(r.message).not.toContain("Website:");
+    expect(r.invitation).toContain('femtocms CMS "Cafe Demo", as Hana (contributor).');
+    expect(r.invitation).toContain(`CMS:     https://cms.example.com\n`);
+    expect(r.invitation).toContain(`https://unpkg.com/femtocms@${VERSION}/docs/reference.md`);
+    expect(r.invitation).not.toMatch(/Claude Code|claude mcp add/);
+    expect(r.invitation).not.toContain("Website:");
     expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/users", "GET /api", "POST /api/users/hana/keys"]);
-    expect(r.message!.split(NEW_KEY)).toHaveLength(2);
-    expect(r.message).not.toContain(OWNER_KEY);
+    expect(r.invitation!.split(NEW_KEY)).toHaveLength(2);
+    expect(r.invitation).not.toContain(OWNER_KEY);
     expect(err.join("")).toBe("");
-    expect((await keysCreate(s.client, "u_ed0000000001", { invite: true })).message).toContain("as ed (editor).");
+    expect((await keysCreate(s.client, "u_ed0000000001", { invite: true })).invitation).toContain("as ed (editor).");
   });
 
   it("keys create --invite for a manager prints the manager line", async () => {
     const s = server();
     const r = await keysCreate(s.client, "mgr", { invite: true });
-    expect(r.message).toContain("as mgr (manager).");
-    expect(r.message!.split("\n")).toContain(ROLE_LINES.manager);
+    expect(r.invitation).toContain("as mgr (manager).");
+    expect(r.invitation!.split("\n")).toContain(ROLE_LINES.manager);
   });
 
   it("never reads the collections", async () => {
@@ -153,7 +153,7 @@ describe("keys create --invite", () => {
   it("--website adds the Website line", async () => {
     const s = server();
     const r = await keysCreate(s.client, "Hana", { invite: true, website: "https://cafe.example.com" });
-    expect(r.message).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
+    expect(r.invitation).toContain("Website: https://cafe.example.com   (its pages show the CMS content)");
     expect(posts(s.calls)).toHaveLength(1);
   });
 
@@ -226,7 +226,7 @@ describe("keys create --invite", () => {
   it("reads the site name from GET /api, so a site served by deploy --site (whose / is the page) still gets its name", async () => {
     const s = server({ siteServing: true });
     const r = await keysCreate(s.client, "hana", { invite: true });
-    expect(r.message).toContain('femtocms CMS "Cafe Demo", as Hana (contributor).');
+    expect(r.invitation).toContain('femtocms CMS "Cafe Demo", as Hana (contributor).');
     expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/users", "GET /api", "POST /api/users/hana/keys"]);
   });
 
@@ -247,7 +247,7 @@ describe("keys create --invite", () => {
     }
   });
 
-  it("prints only the message to stdout; --json prints { key, info, message }", async () => {
+  it("prints only the invitation to stdout; --json prints { key, info, invitation }", async () => {
     const s = server();
     vi.stubGlobal("fetch", s.fetchImpl);
     vi.stubEnv("FEMTOCMS_URL", "https://cms.example.com");
@@ -258,14 +258,14 @@ describe("keys create --invite", () => {
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "--json", "keys", "create", "Hana", "--invite"]);
     const j = JSON.parse(out.join(""));
-    expect(Object.keys(j).sort()).toEqual(["info", "key", "message"]);
+    expect(Object.keys(j).sort()).toEqual(["info", "invitation", "key"]);
     expect(j.key).toBe(NEW_KEY);
   });
 
-  it("without --invite the result has no message and nothing else is read", async () => {
+  it("without --invite the result has no invitation and nothing else is read", async () => {
     const s = server();
     const r = await keysCreate(s.client, "Hana");
-    expect(r.message).toBeUndefined();
+    expect(r.invitation).toBeUndefined();
     expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST /api/users/Hana/keys"]);
   });
 });

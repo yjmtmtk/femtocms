@@ -64,7 +64,7 @@ export const messageOf = (cmd: Command): string | undefined => cmd.opts().messag
 // --- keys ---------------------------------------------------------------------------------------
 
 export interface KeysCreateOpts { invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[] }
-export interface KeysCreateResult { key: string; info: KeyInfo; message?: string }
+export interface KeysCreateResult { key: string; info: KeyInfo; invitation?: string }
 
 export interface KeyInfo {
   id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
@@ -101,7 +101,7 @@ const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /**
  * Creates a key for an existing user and prints it once; the server never shows it again.
- * With `invite` the result also holds the handover message; `website` (only with `invite`) adds its Website line.
+ * With `invite` the result also holds the invitation (the handover message); `website` (only with `invite`) adds its Website line.
  * The user's role and the site name are read first, so a reader, an unknown user or a failed read leaves no unused key behind.
  */
 export async function keysCreate(client: FemtoClient, user: string, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
@@ -146,7 +146,7 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
   // GET /api, not GET /: on a site deployed with --site, / is the site's page.
   const root = await client.request<{ site?: unknown }>("GET", "/api");
   const { key, info } = await post();
-  const message = handoverMessage({
+  const invitation = handoverMessage({
     siteName: typeof root?.site === "string" && root.site !== "" ? root.site : new URL(client.url).host,
     url: client.url,
     key,
@@ -155,7 +155,7 @@ export async function keysCreate(client: FemtoClient, user: string, opts: KeysCr
     version: VERSION,
     website: opts.website,
   });
-  return { key, info, message };
+  return { key, info, invitation };
 }
 
 /** Every key (revoked ones too), or only those of one user. */
@@ -395,8 +395,8 @@ export function registerAdmin(program: Command): void {
       .command("create <user>")
       .description("Create a key for an existing user (the key is shown only once). Add the user first with users add"),
   )
-    .option("--invite", "Print a short message to hand over to the person (CMS URL, key, link to the docs, role) instead of the bare key")
-    .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the message")
+    .option("--invite", "Print a short invitation to hand over to the person (CMS URL, key, link to the docs, role) instead of the bare key")
+    .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the invitation")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")
     .option("--expires <date|7d|12h>", "The key stops working then: a date (2026-12-31, ends that day in UTC), a date-time with Z or an offset, or a duration from now")
@@ -406,8 +406,8 @@ export function registerAdmin(program: Command): void {
         print(await keysCreate(clientFor(cmd), user, o), {
           json: isJson(cmd),
           human: (r) => {
-            const { key, info, message } = r as KeysCreateResult;
-            return message ?? `${key}\nid: ${info.id}  user: ${info.user.name}\nThis key will not be shown again. Save it now`;
+            const { key, info, invitation } = r as KeysCreateResult;
+            return invitation ?? `${key}\nid: ${info.id}  user: ${info.user.name}\nThis key will not be shown again. Save it now`;
           },
         });
       }),

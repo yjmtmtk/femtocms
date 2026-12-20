@@ -235,6 +235,12 @@
       "render": false,
       "php": false,
       "text": "Media uploads (media.upload) and alt-text edits (media.update with detail.alt) are now in the activity log: scripts that count log rows by action will see them."
+    },
+    {
+      "version": "0.31.0",
+      "render": false,
+      "php": false,
+      "text": "The invitation note that invites return (with the new key) is now the field invitation instead of message, over the HTTP API, MCP invite_user and the CLI's --json output, so it is never mistaken for a write's message. Update scripts that read it."
     }
   ]
 }

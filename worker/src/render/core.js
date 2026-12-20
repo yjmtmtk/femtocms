@@ -15,8 +15,10 @@ var DATE_TOKEN_RE = /yyyy|MM?|dd?|HH?|mm|E/g;
 var DATE_PARTS = { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", weekday: "short", hour12: false, calendar: "gregory", numberingSystem: "latn" };
 // What toLocaleDateString asks for, so the default text is unchanged.
 var DATE_DEFAULT = { year: "numeric", month: "numeric", day: "numeric" };
-export var DEFAULT_SORT = "-publishedAt";
-export var STYLE_ID = "fcms-style";
+var DEFAULT_SORT = "-publishedAt";
+var STYLE_ID = "fcms-style";
+/** Marks an element the server filled; embed.js leaves it alone (except for wiring "load more"). */
+export var RENDERED_ATTR = "data-femtocms-rendered";
 export var CSS = [
   ":where(.fcms-list){list-style:none;margin:0;padding:0}",
   ":where(.fcms-item){margin:0;padding:.5em 0}",
@@ -49,6 +51,19 @@ export function ensureStyle(document) {
   style.id = STYLE_ID;
   style.textContent = CSS;
   (document.head || document.documentElement).appendChild(style);
+}
+
+/**
+ * Whether an entry request's answer shows an entry: null is a missing entry, and a list collection asked without a key
+ * answers { items } (nothing to show).
+ */
+export function entryFound(body, key) {
+  return !(body === null || (!key && body && Array.isArray(body.items)));
+}
+
+/** Whether an answer is an entry (an object with data). */
+export function isEntryBody(body) {
+  return !!(body && typeof body === "object" && body.data);
 }
 
 /**
@@ -327,9 +342,10 @@ export function createRenderer(env) {
   /**
    * The query string of a request, in the order the API documents (offset: a number, or left out). A list asks only for
    * the fields its markup reads (an empty fields= when it reads none: the server then sends the built-ins only). html=1
-   * comes last: a Markdown field then arrives as HTML in html.<field> only, which is what the page shows.
+   * comes last: a Markdown field then arrives as HTML in html.<field> only, which is what the page shows. A keyed entry
+   * carries the page's preview token (if any) first, so a draft shows on the real page design.
    */
-  function requestSearch(req, offset) {
+  function requestSearch(req, offset, preview) {
     var params = new URLSearchParams();
     if (req.kind === "list") {
       params.set("limit", String(req.limit));
@@ -343,7 +359,11 @@ export function createRenderer(env) {
     }
     applyExpand(params, req.expand);
     params.set("html", "1");
-    return params;
+    if (!preview || req.kind !== "entry" || !req.key) return params;
+    var withPreview = new URLSearchParams();
+    withPreview.set("preview", preview);
+    params.forEach(function (v, k) { withPreview.set(k, v); });
+    return withPreview;
   }
 
   /** The API path of a request, without the query: "/api/news" or "/api/news/<key>". */
@@ -766,7 +786,7 @@ export function createRenderer(env) {
 
   return {
     listRequest: listRequest, entryRequest: entryRequest, requestSearch: requestSearch, requestPath: requestPath,
-    requestKey: requestKey, trust: trust, itemTemplate: itemTemplate, renderList: renderList, appendItems: appendItems,
+    requestKey: requestKey, trust: trust, renderList: renderList, appendItems: appendItems,
     itemsContainer: itemsContainer, hasMore: hasMore, moreButton: moreButton, moreButtons: moreButtons, renderEntry: renderEntry,
     renderEmpty: renderEmpty, documentTitle: documentTitle,
   };

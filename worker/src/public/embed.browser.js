@@ -4,14 +4,13 @@
    A <template> child replaces the built-in markup of one entry (data-field / data-if / data-class / data-href / <template data-each>).
    data-pager="more" adds a "load more" button to a list. data-empty="text" is shown when there is nothing to show.
    Elements a server already rendered (data-femtocms-rendered) are left as they are; only their "load more" is wired. */
-import { createRenderer, ensureStyle } from "../render/core.js";
+import { createRenderer, ensureStyle, entryFound, isEntryBody, RENDERED_ATTR } from "../render/core.js";
 
 (function () {
   "use strict";
   if (window.femtocms) return;
 
   var script = document.currentScript;
-  var RENDERED_ATTR = "data-femtocms-rendered";
 
   function warn(err) {
     if (typeof console !== "undefined" && console.warn) console.warn("[femtocms]", err);
@@ -27,18 +26,8 @@ import { createRenderer, ensureStyle } from "../render/core.js";
   var base = resolveBase();
 
   function urlOf(req, offset) {
-    var params = r.requestSearch(req, offset);
-    if (req.kind === "entry" && req.key) {
-      // Entry requests carry the page's preview token, so a draft shows on the real page design.
-      var preview = new URLSearchParams(window.location.search).get("preview");
-      if (preview) {
-        var withPreview = new URLSearchParams();
-        withPreview.set("preview", preview);
-        params.forEach(function (v, k) { withPreview.set(k, v); });
-        params = withPreview;
-      }
-    }
-    var q = params.toString();
+    // Entry requests carry the page's preview token, so a draft shows on the real page design.
+    var q = r.requestSearch(req, offset, new URLSearchParams(window.location.search).get("preview")).toString();
     return base + r.requestPath(req) + (q ? "?" + q : "");
   }
 
@@ -180,7 +169,7 @@ import { createRenderer, ensureStyle } from "../render/core.js";
         // ask again without it. A single collection answers with its entry; a list collection with { items }.
         if (body !== null || !key || el.getAttribute("data-slug")) return body;
         return getJson(urlOf(r.entryRequest(el, "")), req.collection, true).then(function (single) {
-          if (single && typeof single === "object" && single.data) {
+          if (isEntryBody(single)) {
             key = "";
             return single;
           }
@@ -191,11 +180,11 @@ import { createRenderer, ensureStyle } from "../render/core.js";
       })
       .then(function (body) {
         if (latest.get(el) !== token) return;
-        if (body === null || (!key && body && Array.isArray(body.items))) {
+        if (!entryFound(body, key)) {
           setDocumentTitle(el, null);
           return r.renderEmpty(el);
         }
-        if (!body || typeof body !== "object" || !body.data) throw new Error("unexpected response for " + req.collection + (key ? "/" + key : ""));
+        if (!isEntryBody(body)) throw new Error("unexpected response for " + req.collection + (key ? "/" + key : ""));
         r.renderEntry(el, r.trust(body));
         setDocumentTitle(el, body);
         // Opened by a former slug (?slug=, not data-slug): show the current one in the address bar.

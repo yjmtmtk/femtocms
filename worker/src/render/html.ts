@@ -104,7 +104,7 @@ function serialize(document: any): string {
 }
 
 /** The page URL without its query, except ?slug= (the article key), so tracking parameters do not make new URLs. */
-function defaultCanonical(pageUrl: string) {
+export function defaultCanonical(pageUrl: string) {
   return (article: RenderedArticle): string => {
     const url = new URL(pageUrl);
     const keyed = url.searchParams.has("slug");

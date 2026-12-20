@@ -6,9 +6,15 @@ import { ApiError, FemtoClient } from "../src/client";
 import { MAX_BATCH_BYTES } from "../../worker/src/core/batch-limits";
 import { sizeLabel } from "../../worker/src/render/core.js";
 import {
-  balanceText, collectionsCreate, collectionsDelete, collectionsUpdate, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish, entriesStats, statsText,
-  entriesUpdate, mediaDelete, mediaCopy, mediaListText, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaUrl, mediaUrlText, mediaVersions, previewCmd, previewText, pruneText, storedText, trashEmpty, trashRestore, usageCmd, usageText, writtenText,
+  collectionsCreate, collectionsDelete, collectionsUpdate, previewCmd, previewText, trashEmpty, trashRestore, usageCmd, usageText,
 } from "../src/commands/content";
+import {
+  balanceText, entriesBalance, entriesBatch, entriesCreate, splitBatches, entriesDelete, entriesGet, entriesList, entriesPublish, entriesStats, statsText,
+  entriesUpdate, writtenText,
+} from "../src/commands/entries";
+import {
+  mediaDelete, mediaCopy, mediaListText, mediaPrune, mediaReplace, mediaRestore, mediaUpdate, mediaUpload, mediaUrl, mediaUrlText, mediaVersions, pruneText, storedText,
+} from "../src/commands/media";
 import { keysCreate, keysList, keysRevoke } from "../src/commands/keys";
 import { droppedNotice, exportCmd, importCmd } from "../src/commands/transfer";
 import { setExit } from "../src/output";

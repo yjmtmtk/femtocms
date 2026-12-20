@@ -6,7 +6,7 @@ import { FemtoClient } from "../client";
 import { resolveProfile, type Connection } from "../config";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
-import { printError } from "../output";
+import { print, printError } from "../output";
 
 /** Run a command body, routing any failure through printError (never prints keys). */
 export function guarded<A extends unknown[]>(
@@ -23,6 +23,9 @@ export function guarded<A extends unknown[]>(
 }
 
 export const isJson = (cmd: Command): boolean => Boolean(cmd.optsWithGlobals().json);
+
+/** Prints a command's result: JSON with --json, else `human` (JSON without it). */
+export const out = (cmd: Command, result: unknown, human?: (r: unknown) => string) => print(result, { json: isJson(cmd), human });
 
 /** The connection that --profile, the environment, .femtocms/ or the current profile selects. */
 export function connectionFor(cmd: Command): Connection {

@@ -12,6 +12,7 @@ import { splitSql } from "../src/deploy/split-sql";
 import { COMPATIBILITY_DATE, MINIFLARE_VERSION, bundledPaths, packageRoot } from "../src/deploy/site-config";
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
 import { FemtoClient } from "../src/client";
+import { entriesList, entriesStats } from "../src/commands/entries";
 import { exportCmd } from "../src/commands/transfer";
 import { keysCreate } from "../src/commands/keys";
 import { runPhpCommand } from "../src/commands/php";
@@ -663,6 +664,34 @@ describe("local runner: the commands that set up users, against the Worker", { t
       await expect(runPhpCommand({ target: { name: "production", profile }, dir: tempDir("femtocms-runner-php-"), client: owner })).rejects.toThrow(
         "change it with femtocms users update site-render --roles reader, then run this again",
       );
+    } finally {
+      expect(await stop(run)).toBe(0);
+    }
+  });
+});
+
+describe("local runner: status=draft with a reader key, against the Worker", { timeout: 60_000 }, () => {
+  it("entries list and entries stats --status draft are refused with the server's 403 and hint; the default list works", async () => {
+    const state = join(tempDir("femtocms-runner-status-state-"), "state");
+    const K = generateKey();
+    const { main, wasm, migrationsDir } = bundledPaths();
+    const port = await freePort();
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state, d1Id: crypto.randomUUID(), port, key: K });
+    try {
+      await run.result;
+      const base = localUrl({ port } as LocalState);
+      const owner = new FemtoClient({ url: base, key: K });
+      expect((await api(port, "/api/collections", K, { name: "news", fields: [{ name: "n", type: "number" }] })).status).toBe(201);
+      expect((await api(port, "/api/news", K, { data: { n: 1 }, status: "published" })).status).toBe(201);
+      const added = await usersAdd(owner, "rita", "reader");
+      const key = (await api(port, `/api/users/${added.user.id}/keys`, K, {})).json.key as string;
+      const rita = new FemtoClient({ url: base, key });
+      const message = 'Drafts are not visible to you in "news", so status=draft cannot be used';
+      const hint = 'Your role in "news" is reader: you read published entries only, and whether drafts exist is not shown to you. Leave status out, or ask the people who work in "news".';
+      await expect(entriesList(rita, "news", { status: "draft" })).rejects.toMatchObject({ status: 403, code: "forbidden", message, hint });
+      await expect(entriesStats(rita, "news", "n", { status: "draft" })).rejects.toMatchObject({ status: 403, message, hint });
+      expect((await entriesList(rita, "news", {}) as { items: unknown[] }).items).toHaveLength(1);
+      expect((await entriesList(owner, "news", { status: "draft" }) as { items: unknown[] }).items).toHaveLength(0);
     } finally {
       expect(await stop(run)).toBe(0);
     }

@@ -1,4 +1,4 @@
-import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaffIn, submitterCreateDenied } from "./access";
+import { assertCanAskStatus, assertCanCreate, assertCanEdit, assertCanPublish, assertStaffIn, submitterCreateDenied } from "./access";
 import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from "./activity";
 import { balanceAssertion, guardRefusal, ledgerIssues, ledgerOf, lineOf, touchedGroups } from "./balance";
 import {
@@ -251,6 +251,7 @@ export interface ListResult { items: EntryRecord[]; limit: number; offset: numbe
  */
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
+  assertCanAskStatus(ctx, c, params.status);
   const now = ctx.now().toISOString();
   const q = buildListQuery(c, params, viewerIn(ctx, c.name), now, capsOf(ctx.env).list);
   const page = ctx.db.prepare(q.sql).bind(...q.binds);

@@ -508,6 +508,7 @@ export function listWhere(
   collection: Collection, params: Pick<ListParams, "filter" | "status">, viewer: Viewer, now: string, order?: OrderKey[],
 ): { whereSql: string; binds: unknown[]; status: ListStatus } {
   const cols = resolveColumns(collection);
+  // A caller that reads no drafts was refused before (assertCanAskStatus); this only keeps a mistaken caller from reading them.
   const requested = isStaff(viewer.role) ? params.status ?? "published" : "published";
   const pin = pinsFieldIndex(collection, params.filter, requested, order);
   const { where, binds, status } = visibleWhere(collection, viewer, requested, now, pin);

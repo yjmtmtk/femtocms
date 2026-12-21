@@ -96,9 +96,11 @@ describe("listEntryRecords", () => {
     expect((await listEntryRecords(admin(), "news", { limit: 0 })).limit).toBe(1);
     expect((await listEntryRecords(admin(), "news", {})).limit).toBe(10);
   });
-  it("public sees only published entries even with status=all", async () => {
-    expect((await listEntryRecords(pub(), "news", { status: "all" })).items).toHaveLength(2);
-    expect((await listEntryRecords(reader(), "news", { status: "draft" })).items).toHaveLength(2);
+  it("public and a read key see only published entries; asking for drafts is refused", async () => {
+    expect((await listEntryRecords(pub(), "news", { status: "published" })).items).toHaveLength(2);
+    expect((await listEntryRecords(reader(), "news", {})).items).toHaveLength(2);
+    await expect(listEntryRecords(pub(), "news", { status: "all" })).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(listEntryRecords(reader(), "news", { status: "draft" })).rejects.toMatchObject({ code: "forbidden" });
   });
   it("admin can filter by status; the default is published", async () => {
     expect((await listEntryRecords(admin(), "news", {})).items).toHaveLength(2);
@@ -188,17 +190,16 @@ describe("listEntryRecords", () => {
 });
 
 describe("member keys see their own drafts", () => {
-  it("a member lists its own drafts with status=draft and status=all; a read key still gets only published entries", async () => {
+  it("a member lists its own drafts with status=draft and status=all; a read key is refused both", async () => {
     await createEntry(admin(), "news", { data: { title: "Durian" } }); // not the member's: it does not see it
     expect(titles(await listEntryRecords(member(), "news", q("status=draft")))).toEqual(["Cherry"]);
     const all = await listEntryRecords(member(), "news", q("status=all"));
     expect(all.items).toHaveLength(3);
     expect(all.items.map(e => e.id).sort()).toEqual([...ids].sort());
     for (const status of ["draft", "all"]) {
-      const r = await listEntryRecords(reader(), "news", q(`status=${status}`));
-      expect(r.items.every(e => e.status === "published"), status).toBe(true);
-      expect(r.items, status).toHaveLength(2);
+      await expect(listEntryRecords(reader(), "news", q(`status=${status}`)), status).rejects.toMatchObject({ code: "forbidden" });
     }
+    expect((await listEntryRecords(reader(), "news", q("status=published"))).items).toHaveLength(2);
   });
 
   it("a member reads its own draft by id; a read key gets not_found", async () => {
@@ -229,13 +230,10 @@ describe("status=pending", () => {
     expect((await listEntryRecords(admin(), "news", q("status=pending"))).items).toHaveLength(0);
   });
 
-  it("a read key and the public get published entries only, like status=draft", async () => {
+  it("a read key and the public are refused, like status=draft", async () => {
     await requestReview(admin(), "news", ids[2]);
-    for (const ctx of [reader(), pub()]) {
-      const r = await listEntryRecords(ctx, "news", q("status=pending"));
-      expect(r.items).toHaveLength(2);
-      expect(r.items.every(e => e.status === "published")).toBe(true);
-    }
+    await expect(listEntryRecords(reader(), "news", q("status=pending"))).rejects.toMatchObject({ code: "forbidden" });
+    await expect(listEntryRecords(pub(), "news", q("status=pending"))).rejects.toMatchObject({ code: "unauthorized" });
   });
 
   it("the invalid-status hint mentions pending", () => {

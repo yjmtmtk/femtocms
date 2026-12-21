@@ -4,9 +4,10 @@
 // managers and admins write anything. Readers, submitters and contributors can never change what the public site shows.
 import type { CallerKey, CallerUser, Ctx } from "./context";
 import { FemtoError, authRequired } from "./errors";
-import { assertRoleIn, publicMediaRole, roleIn, shownRoles } from "./role-table";
+import type { ListStatus } from "./query";
+import { assertRoleIn, publicMediaRole, readRoleIn, roleIn, shownRoles } from "./role-table";
 import { canManagePeople, canPublish, isStaff, type Role } from "./roles";
-import type { Status } from "./types";
+import type { Collection, Status } from "./types";
 
 interface Owned { status: Status; createdBy: string | null }
 
@@ -43,6 +44,27 @@ export function assertStaffIn(ctx: Ctx, collection: string, known?: { public: bo
   if (isStaff(role)) return role;
   if (role === "public") throw authRequired();
   throw deny(STAFF_MESSAGE, inHint(ctx, collection, role, staffHint(role)));
+}
+
+/**
+ * `status` other than `published` (draft, pending, all) on a list or on stats asks for drafts: a caller whose role in `c`
+ * reads none (a visitor, a reader, a submitter, or no role there) is refused, not given the published entries instead. No key
+ * is unauthorized; a key is forbidden, its hint naming why. The collection was found first, so a collection the caller cannot
+ * see stays "not found".
+ */
+export function assertCanAskStatus(ctx: Ctx, c: Collection, status: ListStatus | undefined): void {
+  if (status === undefined || status === "published") return;
+  const role = readRoleIn(ctx, c.name);
+  if (isStaff(role)) return;
+  if (!ctx.user && role === "public") {
+    throw new FemtoError("unauthorized", `status=${status} needs a key with the contributor role or above in "${c.name}"`, {
+      hint: "Without a key you read published entries only. Leave status out, or send a key.",
+    });
+  }
+  const rest = `: you read published entries only, and whether drafts exist is not shown to you. Leave status out, or ask the people who work in "${c.name}".`;
+  const prefix = roleIn(ctx, c.name) === "submitter" ? "A submitter key reads what a visitor reads"
+    : role === "public" ? `You have no role in "${c.name}"` : `Your role in "${c.name}" is ${role}`;
+  throw deny(`Drafts are not visible to you in "${c.name}", so status=${status} cannot be used`, prefix + rest);
 }
 
 /** The refusal of a submitter's create that is not a plain draft in a list collection. */

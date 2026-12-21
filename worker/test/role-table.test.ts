@@ -91,8 +91,12 @@ describe("an editor in one collection", () => {
   it("works in its collections only", async () => {
     await createEntry(a(), "news", { data: { title: "n" }, status: "published" });
     await expect(createEntry(a(), "columns", { data: { title: "c" } })).rejects.toMatchObject(noRole("columns"));
-    // Reads as a visitor: the published entry only, whatever it asks for.
-    expect((await listEntryRecords(a(), "columns", { status: "draft" })).items.map((e) => e.id)).toEqual([pubId]);
+    // Reads as a visitor: the published entry only; asking for drafts is refused (no role there).
+    expect((await listEntryRecords(a(), "columns", {})).items.map((e) => e.id)).toEqual([pubId]);
+    await expect(listEntryRecords(a(), "columns", { status: "draft" })).rejects.toMatchObject({
+      code: "forbidden", message: 'Drafts are not visible to you in "columns", so status=draft cannot be used',
+      hint: expect.stringMatching(/^You have no role in "columns": /),
+    });
     await expect(getEntryRecord(a(), "ledger", privId)).rejects.toMatchObject({ code: "not_found" });
     expect((await listCollections(a())).map((c) => c.name)).toEqual(["news"]);
   });
@@ -100,7 +104,7 @@ describe("an editor in one collection", () => {
   it("reads where it has no role what a visitor reads", async () => {
     await expect(getEntryRecord(a(), "columns", draftId)).rejects.toMatchObject({ code: "not_found" });
     expect((await getEntryRecord(a(), "columns", pubId)).id).toBe(pubId);
-    expect((await listEntryRecords(a(), "columns", { status: "all" })).items.map((e) => e.id)).toEqual([pubId]);
+    expect((await listEntryRecords(a(), "columns", { status: "published" })).items.map((e) => e.id)).toEqual([pubId]);
     await expect(listEntryRecords(a(), "ledger", {})).rejects.toMatchObject({ code: "not_found" });
     await expect(getCollection(a(), "ledger")).rejects.toMatchObject({ code: "not_found" });
     expect((await getCollection(a(), "columns")).name).toBe("columns");
@@ -207,7 +211,14 @@ describe("other tables of named collections", () => {
     expect((await listCollections(form)).map((c) => c.name)).toEqual((await listCollections(pub())).map((c) => c.name));
     await expect(getEntryRecord(form, "ledger", privId)).rejects.toMatchObject({ code: "not_found" });
     await expect(getCollection(form, "ledger")).rejects.toMatchObject({ code: "not_found" });
-    expect((await listEntryRecords(form, "columns", { status: "draft" })).items.map((e) => e.id)).toEqual([pubId]);
+    expect((await listEntryRecords(form, "columns", {})).items.map((e) => e.id)).toEqual([pubId]);
+    await expect(listEntryRecords(form, "columns", { status: "draft" })).rejects.toMatchObject({
+      code: "forbidden", hint: expect.stringMatching(/^You have no role in "columns": /), // a submitter in ledger only
+    });
+    await expect(listEntryRecords(form, "ledger", { status: "draft" })).rejects.toMatchObject({ code: "not_found" }); // private: the lookup comes first
+    await expect(listEntryRecords(userCtx({ columns: "submitter" }, "u_g", "g"), "columns", { status: "draft" })).rejects.toMatchObject({
+      code: "forbidden", hint: expect.stringMatching(/^A submitter key reads what a visitor reads: /),
+    });
     await expect(listTrash(form)).rejects.toMatchObject({ code: "forbidden" });
     await expect(createEntry(form, "columns", { data: {} })).rejects.toMatchObject(noRole("columns", "submitter in ledger"));
   });
@@ -221,7 +232,10 @@ describe("per collection", () => {
     const refused = await createEntry(readerEditor(), "columns", { data: { title: "c" } }).catch((e: unknown) => e as FemtoError);
     expect(refused).toMatchObject({ code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role" });
     expect((refused as FemtoError).hint).toMatch(/^Your role in "columns" is reader\. /);
-    expect((await listEntryRecords(readerEditor(), "columns", { status: "all" })).items.map((e) => e.id)).toEqual([pubId]);
+    expect((await listEntryRecords(readerEditor(), "columns", {})).items.map((e) => e.id)).toEqual([pubId]);
+    await expect(listEntryRecords(readerEditor(), "columns", { status: "all" })).rejects.toMatchObject({
+      code: "forbidden", hint: expect.stringMatching(/^Your role in "columns" is reader: /),
+    });
     expect((await listCollections(readerEditor())).map((c) => c.name)).toContain("ledger");
     expect((await getEntryRecord(readerEditor(), "ledger", privId)).id).toBe(privId);
   });
@@ -247,7 +261,7 @@ describe("per collection", () => {
     await createCollection(admin(), { name: "notes", fields: [...title, { name: "ref", type: "reference", collection: "ledger" }] });
     const note = await createEntry(admin(), "notes", { data: { title: "n", ref: privId }, status: "published" });
     const related = async (ctx: Ctx) => {
-      const page = await readCollectionEntries(ctx, "notes", { status: "all", expand: ["ref"] });
+      const page = await readCollectionEntries(ctx, "notes", { expand: ["ref"] });
       if (!("items" in page)) throw new Error("expected a list");
       return page.items.find((e) => e.id === note.id)!.data.ref;
     };
@@ -267,8 +281,9 @@ describe("per collection", () => {
     await createEntry(admin(), "stock", { data: { qty: 5 }, status: "published" });
     await createEntry(admin(), "stock", { data: { qty: 2 } });
     const t = userCtx({ "*": "reader", news: "editor" }, "u_t", "t"), r = userCtx("reader", "u_r", "r");
-    expect(await readStats(t, "stock", { fields: ["qty"], status: "all" })).toEqual(await readStats(r, "stock", { fields: ["qty"], status: "all" }));
-    expect((await readStats(t, "stock", { fields: ["qty"], status: "all" })).entries).toBe(1); // drafts are for staff
+    expect(await readStats(t, "stock", { fields: ["qty"] })).toEqual(await readStats(r, "stock", { fields: ["qty"] }));
+    expect((await readStats(t, "stock", { fields: ["qty"] })).entries).toBe(1); // drafts are for staff
+    await expect(readStats(t, "stock", { fields: ["qty"], status: "all" })).rejects.toMatchObject({ code: "forbidden" });
     expect(await readBalance(t, "stock", {})).toEqual(await readBalance(r, "stock", {}));
   });
 

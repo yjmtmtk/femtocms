@@ -99,13 +99,15 @@ describe("GET ?stats=", () => {
   it("visibility is the list's", async () => {
     const { s1, s2 } = await salesSite();
     await env.DB.prepare("UPDATE entries SET published_at = '2099-01-01T00:00:00.000Z' WHERE id = ?").bind(s1).run(); // scheduled
-    const visitor = await get("stats=amount&status=all");
+    const visitor = await get("stats=amount&status=published");
     expect(visitor.headers.get("Cache-Control")).toBe("public, max-age=60");
     expect((await json(visitor)).entries).toBe(3); // s2, s3, s5
+    expect((await get("stats=amount&status=all")).status).toBe(401); // drafts are for staff: asking is refused
     expect((await json(await get("stats=amount", K))).entries).toBe(4); // staff see the scheduled s1
     expect((await get("stats=amount", K)).headers.get("Cache-Control")).toBe("private, no-store");
     const reader = await scopedKey("reader", "rita", ["sales"]);
-    expect((await json(await get("stats=amount&status=all", reader))).entries).toBe(3);
+    expect((await json(await get("stats=amount", reader))).entries).toBe(3);
+    expect((await get("stats=amount&status=all", reader)).status).toBe(403);
     await env.DB.prepare("UPDATE entries SET unpublish_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").bind(s2).run(); // expired
     expect((await json(await get("stats=amount"))).entries).toBe(2); // s3, s5
   });

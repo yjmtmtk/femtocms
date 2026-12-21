@@ -1,6 +1,7 @@
 // Stats: count, sum, average, min and max of number fields over the entries a list with the same filter and status would
 // match (GET /api/<collection>?stats=<field>[,<field>…]), in one statement.
 
+import { assertCanAskStatus } from "./access";
 import { getCollection } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
@@ -94,6 +95,7 @@ function checkFields(def: Collection, fields: string[]): void {
  */
 export async function readStats(ctx: Ctx, collection: string, params: StatsParams, pre?: Collection | null): Promise<StatsResult> {
   const def = await getCollection(ctx, collection, pre);
+  assertCanAskStatus(ctx, def, params.status);
   checkFields(def, params.fields);
   const w = listWhere(def, params, viewerIn(ctx, def.name), ctx.now().toISOString());
   const row = (await ctx.db.prepare(statsSql(params.fields, w.whereSql)).bind(...w.binds).first<Record<string, number | null>>())!;

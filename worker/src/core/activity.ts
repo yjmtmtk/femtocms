@@ -186,9 +186,6 @@ export type ActivityAfterPage = { items: ActivityItem[]; limit: number; after: n
 
 export const ACTIVITY_DEFAULT_LIMIT = 50;
 
-/** The most log rows one `after` read examines: the plan's list maximum. */
-export const activityWindow = (env: Parameters<typeof capsOf>[0]): number => capsOf(env).list;
-
 /** A mistaken `after`, in the query or in a call. */
 function badAfter(received: string): FemtoError {
   return new FemtoError("bad_request", `Invalid after (received "${received}")`, {
@@ -244,7 +241,7 @@ function unionAll(selects: string[]): string {
 
 /**
  * What happened, newest first, one page, as far as the caller may read. Every key but a submitter's reads the log. With
- * `after`, the rows after that row id instead, oldest first, among at most activityWindow rows examined (one look's work is
+ * `after`, the rows after that row id instead, oldest first, among at most the site's list maximum rows examined (one look's work is
  * bounded however much happened since); the same rows are read, by the same rule.
  *
  * Everyone reads the rows about themselves (own rows): the key rows (key.create, key.revoke, key.connect, key.update,
@@ -316,7 +313,7 @@ export async function listActivity(ctx: Ctx, params: ActivityParams): Promise<Ac
   // Every target type named, so the lookup is a search of activity_target (target_type, target_id), not a walk of the log.
   if (params.target !== undefined) where.push(`a.target_type IN (${TARGET_TYPES.map((t) => `'${t}'`).join(", ")}) AND a.target_id = ${param(params.target)}`);
 
-  const windowSize = activityWindow(ctx.env);
+  const windowSize = capsOf(ctx.env).list;
   const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, windowSize);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const order = "ORDER BY a.at DESC, a.id DESC";

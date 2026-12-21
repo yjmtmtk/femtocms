@@ -306,7 +306,7 @@ describe("rows read by the activity log (50,000 rows)", () => {
     return { read: stmts.reduce((sum, s) => sum + s.read, 0), page };
   }
 
-  it("an after read costs the window it examines: nothing new 3 rows, a short look under 200, a full window 5 W + 100", { timeout: 120_000 }, async () => {
+  it("an after read costs the window it examines: nothing new at most 5 rows (measured 2), a short look under 200, a full window 5 W + 100", { timeout: 120_000 }, async () => {
     await seedLog();
     await env.DB.batch([
       env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_big', 'big', 'list', '[]', '2025-01-01', '2025-01-01')"),

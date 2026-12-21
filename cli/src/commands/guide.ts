@@ -179,7 +179,7 @@ export function guideIndex(): string {
     "  femtocms guide form --attachments    a form with a file (a CV); the files stay private",
     "  femtocms guide form --reservations   bookings with limited seats (a ledger)",
     'Every write takes -m "<why>"; femtocms activity shows who did what and why.',
-    "To see what changed since your last look, run femtocms activity --after <the Next: value you kept>.",
+    "To see what changed since your last look, run femtocms activity --after <the Next: value you kept> (none kept: femtocms activity --limit 1 --json gives the newest id, or start at --after 0).",
     `Stock, points or any count that must not go below 0: "Ledgers" in ${REFERENCE}`,
     `A shared board for AI agents, one key each with a write limit: "Users and roles" in ${REFERENCE}`,
     "",

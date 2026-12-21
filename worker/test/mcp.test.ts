@@ -811,6 +811,8 @@ describe("roles", () => {
     expect(first).toMatchObject({ limit: 2, after: 0, nextAfter: first.items[1].id, hasMore: true });
     const rest = (await call(client, "list_activity", { after: first.nextAfter, limit: 100 })).structuredContent;
     expect(rest.items.every((i: Out) => i.id > first.nextAfter)).toBe(true);
+    expect(rest.items).toHaveLength(1);
+    expect(rest.nextAfter).toBe(rest.items.at(-1).id);
     expect(rest.hasMore).toBe(false);
     const bad = await call(client, "list_activity", { after: -1 });
     expect(bad.isError).toBe(true);

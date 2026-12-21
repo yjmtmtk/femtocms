@@ -1,6 +1,6 @@
 # femtocms 0.38.0: reading the log from where you left off (`after`)
 
-Status: design, awaiting owner approval. Branch `after0380`.
+Status: approved by the owner (2026-12-22); built in 0.38.0. A refused `after` is `400 bad_request` (as every refused query value), not `validation_failed` (422). Branch `after0380`.
 
 ## Intent
 

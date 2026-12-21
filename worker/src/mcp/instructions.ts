@@ -36,6 +36,8 @@ const SITE_NOTES = [
   "For a collection that will hold thousands of entries, give the fields its list embeds filter on an index (index: true, or index: {\"sort\": \"<the list's data-sort>\"} when the list sorts): it keeps those lists fast and D1 from overloading.",
   "",
   "GET /feed/sitemap.xml lists every public entry of a collection with an href; add `Sitemap: <this site>/feed/sitemap.xml` to the website's robots.txt.",
+  "",
+  'A collection with restricted: true is closed to "*": only users whose roles name it, managers and admins reach it. Create a department\'s private collection with restricted: true, then name it in the roles of the people who work in it.',
 ];
 
 // The instructions are one fixed text per role (spec §4.8). Each starts by naming the caller, then keeps 0.3.0's workflow:
@@ -53,6 +55,11 @@ const STEP_PENDING =
   'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.';
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
+/** For a contributor: its lists of drafts hold only the drafts it created. */
+const STEP_LIST_OWN =
+  'list_entries returns published entries by default; pass status "all" or "draft" to see the drafts you created too (drafts of others are never listed), or status "pending" for your drafts that have a review request. In a collection where you have no role, status other than published is refused.';
+const PUBLISH_PRIVATE =
+  'In a collection that is not public (public: false), publish_entry releases the entry inside the company: readers see it from then on. For readers a draft is "in preparation": they cannot tell it from nothing.';
 /** The bulk-change line, with the site's maximums (plain numbers). */
 const bulkLine = (l: PlanCaps) =>
   `For a change to many entries: read them all with list_entries (fields, limit up to ${l.list}, follow nextOffset until hasMore is false), compute the new values, then save them with save_entries in batches of ${l.batch} (this site's maximum).`;
@@ -187,9 +194,14 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
   if (!rights.admin) {
     lines.push(
       `As ${AS_ROLE[rights.top]} you can:`,
-      mixed
-        ? "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are a contributor or editor; any other collection looks to you as it does to a visitor"
-        : "- read every collection and entry, including drafts and entries waiting for review",
+      ...(rights.publish
+        ? [mixed
+          ? "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are an editor, and the drafts you created where you are a contributor; any other collection looks to you as it does to a visitor"
+          : "- read every collection and entry, including drafts and entries waiting for review"]
+        : [
+          "- read published entries and the drafts you created; drafts of others are not shown to you",
+          ...(mixed ? ["- in a collection where you are only a reader, read published entries; any collection where you have no role looks to you as it does to a visitor"] : []),
+        ]),
       ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
       ...(rights.anyMedia ? (mixed ? CAN_PUBLISH_MEDIA_MIXED : CAN_PUBLISH_MEDIA) : rights.publish ? CAN_MEDIA_SCOPED : CAN_CONTRIBUTE_MEDIA),
       "- rotate your own key, make child keys for apps, and list and revoke your own keys (rotate_key, create_child_key, list_keys, revoke_key)",
@@ -200,7 +212,8 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
         ]
         : rights.people === "invitees"
           ? [
-            "- invite people into the collections you work in, at or below your own role there, and change or remove only the people you invited (invite_user, update_user, remove_user; list_users shows them)",
+            "- invite people into the collections you work in, at or below your own role there, and change or remove only the people you invited (invite_user, update_user, remove_user; list_users shows them). " +
+            'Your "*" and your none entries count too: an invitee\'s "*" must keep your none entries (payroll=visitor), and restricted collections must be named in both tables.',
             "- see what happened in your collections and to the people you invited, and why (list_activity)",
           ]
           : ["- see what happened in your collections, and why (list_activity)"]),
@@ -227,14 +240,14 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
   step(STEP_DRAFT);
   if (rights.publish) {
     step(STEP_PREVIEW_PUBLISH);
-    lines.push(SCHEDULE);
+    lines.push(SCHEDULE, PUBLISH_PRIVATE);
     step(STEP_PENDING);
     step(STEP_LIST);
     lines.push(bulkLine(capsOf(ctx.env)));
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");
     step("When they are happy, call request_review so it shows up as pending, then ask an editor, manager or admin to publish it.");
-    step(STEP_LIST);
+    step(STEP_LIST_OWN);
     lines.push(bulkLine(capsOf(ctx.env)));
     lines.push("You cannot publish: never call publish_entry or try to work around it. An editor, manager or admin publishes the entry after the review.");
   }

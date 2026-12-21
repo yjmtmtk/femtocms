@@ -185,6 +185,10 @@ export function guideIndex(): string {
   ].join("\n");
 }
 
+/** One line for every form guide: a default HTTP client signature may be refused by Cloudflare before femtocms answers. */
+const USER_AGENT_NOTE =
+  "The server's HTTP client must send a User-Agent header: Cloudflare may answer a default client signature (Python's urllib included) with a plain-text `403 error code: 1010` before femtocms sees the request.";
+
 /** The form guide: the page posts to the site's own server, which holds a submitter key and creates drafts in a private
  *  collection. A key in a page is the exception, for a page with no server. */
 function formGuide(site: GuideSite): string {
@@ -216,7 +220,7 @@ function formGuide(site: GuideSite): string {
     "      if (res.status === 429) { const wait = res.headers.get(\"Retry-After\"); return new Response(wait ? `Too many messages. Try again in ${wait} seconds.` : \"Too many messages. Please try again later.\", { status: 429 }); }",
     "      return new Response(\"Please check the form and send it again.\", { status: 400 });",
     "    }",
-    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. The server copies only the form's own fields: a submitter may set any field of the collection, so a field meant for staff (a \`handled\` flag) must not come from the visitor's post. To mark an inquiry handled, publish it (\`entries publish inquiries <id> -m \"<why>\"\`): in a private collection that shows it nowhere, and a submitter cannot publish. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page.",
+    "The answer is 201 { id } (the draft is saved), 422 validation_failed (error.issues names the field), or 429 rate_limited (the Retry-After header says when to try again). Anything else a submitter tries is 403. The server copies only the form's own fields: a submitter may set any field of the collection, so a field meant for staff (a \`handled\` flag) must not come from the visitor's post. To mark an inquiry handled, publish it (\`entries publish inquiries <id> -m \"<why>\"\`): in a private collection that shows it nowhere, and a submitter cannot publish. A page with no server may hold the submitter key itself and post to the same URL: the key can only add drafts (the page reads error.hint, not Retry-After). Never put any other key in a page. " + USER_AGENT_NOTE,
     "For a form with a file (a CV), run `femtocms guide form --attachments`; for bookings with limited seats, `femtocms guide form --reservations`.",
     "",
     "## 5. Read the submissions",
@@ -248,7 +252,7 @@ function reservationsGuide(site: GuideSite): string {
     `Keep both keys on the site's server as FEMTOCMS_BOOKING_KEY and FEMTOCMS_SEATS_KEY, next to ${urlSetting(site)}, never in a page: a key in a page can send any amount (+100 seats, or -50 to take them all), and the reader sees confirmed bookings with names.`,
     "",
     "## 4. The server",
-    "The page posts its form (event, people, name, email) to the site's own server (its Worker, PHP, a Node route). The server checks the party size, books it as a negative line and answers the visitor. It never changes the party size to fit: on 409 the answer is \"full\". seatsLeft reads what is left, for the page to show. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is the site's job; staff trash bogus drafts.",
+    "The page posts its form (event, people, name, email) to the site's own server (its Worker, PHP, a Node route). The server checks the party size, books it as a negative line and answers the visitor. It never changes the party size to fit: on 409 the answer is \"full\". seatsLeft reads what is left, for the page to show. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is the site's job; staff trash bogus drafts. " + USER_AGENT_NOTE,
     "    async function book(request, env) {",
     "      const form = await request.formData(), n = Number(form.get(\"people\"));",
     "      if (!(Number.isInteger(n) && n >= 1 && n <= 4)) return new Response(\"Choose 1 to 4 people.\", { status: 400 });",
@@ -303,12 +307,12 @@ function attachmentsGuide(site: GuideSite): string {
     "      const res = await fetch(`${env.FEMTOCMS_URL}/api/applications`, { method: \"POST\", headers: { ...auth, \"Content-Type\": \"application/json\" }, body: JSON.stringify({ data }) });",
     "      return res.status === 201 ? new Response(\"Thank you. We will reply soon.\") : new Response(\"Please check the form and send it again.\", { status: 400 });",
     "    }",
-    "The upload answers 201 { id } and nothing else (the body must carry Content-Length: a File or Blob does). A file over maxSize is 413, a wrong type or name 400, a key over its limit 429. Create the entry right after the upload: a form upload that no entry uses is deleted for good after an hour. Copy only the form's own fields.",
+    "The upload answers 201 { id } and nothing else (the body must carry Content-Length: a File or Blob does). A file over maxSize is 413, a wrong type or name 400, a key over its limit 429. Create the entry right after the upload: a form upload that no entry uses is deleted for good after an hour. Copy only the form's own fields. " + USER_AGENT_NOTE,
     "",
     "## 5. Staff open the file",
     `    ${cms} entries list applications --status draft`,
     `    ${cms} media url <cv id>   # a link that ends in 1 hour (--expires 7d at most)`,
-    `The link opens the file for anyone who holds it until it ends. The site's server can instead fetch the file's media URL with \`Authorization: Bearer <key>\` (a key that can read applications: staff, or a reader); every other request gets 404. Make a file public only with \`media update <id> --public\`. More: "Media and files" and "Users and roles" in ${REFERENCE}`,
+    `The link opens the file for anyone who holds it until it ends. The site's server can instead fetch the file's media URL with \`Authorization: Bearer <key>\` (a key that may open the file: an editor of applications or whoever uploaded it, or a reader once a published entry holds it); every other request gets 404. Make a file public only with \`media update <id> --public\`. More: "Media and files" and "Users and roles" in ${REFERENCE}`,
   );
   return lines.join("\n") + "\n";
 }

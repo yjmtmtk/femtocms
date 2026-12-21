@@ -315,7 +315,7 @@ entries.
 ### Surfaces
 
 - CLI `femtocms keys create --child --label <app> [--roles <table>]`, with the same short form as `users add`:
-  `--roles reader`, `--roles reader,expenses=contributor`, `--roles 'invoices=reader,payroll=visitor'`.
+  `--roles reader`, `--roles reader,expenses=contributor`, `--roles 'reader,payroll=visitor'`.
 - HTTP `POST /api/keys` `{ label, expiresAt?, where?, roles? }`. MCP `create_child_key` `{ label, expiresAt?, where?, roles? }`.
 - Left out (or `null`), the child has its parent's rights, as today (the default stays).
 - `roles` on any other key creation (`POST /api/users/<u>/keys`, invitations, `keys create <user>`) is refused as an unknown

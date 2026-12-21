@@ -1151,7 +1151,7 @@ describe("roles", () => {
     // One consistent story: it reads and works only where it has a role, and a collection it does not see may be outside them.
     expect(text.split("\n")[1]).toBe("Your roles: editor in events and news.");
     expect(text).toContain(
-      "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are a contributor or editor; any other collection looks to you as it does to a visitor",
+      "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are an editor, and the drafts you created where you are a contributor; any other collection looks to you as it does to a visitor",
     );
     expect(text).not.toContain("read every collection and entry");
     expect(text).toContain(
@@ -1301,6 +1301,45 @@ describe("roles", () => {
       expect(r.isError, name).toBe(true);
       expect(r.content[0].text, name).toMatch(/not found/i);
     }
+  });
+
+  it("instructions carry the 0.37.0 fences: restricted (admins), a contributor's own drafts, publishing in private, a delegate's never-wider line", async () => {
+    const restricted =
+      'A collection with restricted: true is closed to "*": only users whose roles name it, managers and admins reach it. Create a department\'s private collection with restricted: true, then name it in the roles of the people who work in it.';
+    const never =
+      'Your "*" and your none entries count too: an invitee\'s "*" must keep your none entries (payroll=visitor), and restricted collections must be named in both tables.';
+    const own = "- read published entries and the drafts you created; drafts of others are not shown to you";
+    const admin = (await connect(K)).getInstructions()!;
+    const contributor = (await connect(await contributorKey())).getInstructions()!;
+    const editor = (await connect(await editorKey())).getInstructions()!;
+    const manager = (await connect(await managerKey())).getInstructions()!;
+    expect(admin).toContain(restricted);
+    for (const text of [contributor, editor, manager]) expect(text).not.toContain("restricted: true");
+    // A contributor reads published entries and its own drafts; an editor reads every draft.
+    expect(contributor).toContain(own);
+    expect(contributor).not.toContain("including drafts and entries waiting for review");
+    expect(editor).not.toContain(own);
+    expect(editor).toContain("- read every collection and entry, including drafts and entries waiting for review");
+    expect(contributor).toContain("drafts you created too (drafts of others are never listed)");
+    // Publishers are told that publishing in a private collection releases the entry inside the company.
+    const publishInPrivate = "publish_entry releases the entry inside the company: readers see it from then on.";
+    for (const text of [editor, manager, admin]) expect(text).toContain(publishInPrivate);
+    expect(contributor).not.toContain(publishInPrivate);
+    // Only a delegate gets the never-wider line.
+    await call(await connect(K), "create_collection", news);
+    const dee = (await connect(await userKey({ "*": "editor", payroll: "visitor" }, "dee", "u_dee", { canInvite: true }))).getInstructions()!;
+    expect(dee).toContain(never);
+    for (const text of [contributor, editor, manager, admin]) expect(text).not.toContain(never);
+  });
+
+  it("'Your roles' describes the effective table: a restricted collection the caller does not reach is left out", async () => {
+    const admin = await connect(K);
+    await call(admin, "create_collection", { ...news, name: "hr-files", restricted: true });
+    await call(admin, "create_collection", news);
+    const star = (await connect(await userKey({ "*": "editor" }, "ed2", "u_ed2"))).getInstructions()!;
+    expect(star).not.toContain("hr-files");
+    const named = (await connect(await userKey({ "*": "editor", "hr-files": "reader" }, "hr", "u_hr"))).getInstructions()!;
+    expect(named).toContain("Your roles: reader in hr-files; editor in every other collection.");
   });
 
   it("instructions: a contributor cannot publish, an editor reviews pending, the admin creates collections", async () => {

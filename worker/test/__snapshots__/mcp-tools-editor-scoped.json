@@ -104,7 +104,7 @@
           }
         },
         "status": {
-          "description": "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
+          "description": "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request: these are for staff (contributor or above in that collection), and a contributor sees only the drafts it created. A role that reads no drafts is refused (403), never answered with published entries.",
           "type": "string",
           "enum": [
             "draft",
@@ -212,7 +212,7 @@
           }
         },
         "status": {
-          "description": "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts.",
+          "description": "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts: staff only (contributor or above in that collection; a contributor counts only its own drafts). A role that reads no drafts is refused (403).",
           "type": "string",
           "enum": [
             "draft",
@@ -1276,7 +1276,7 @@
   },
   {
     "name": "list_activity",
-    "description": "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",
+    "description": "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read (a contributor reads the rows whose entry or file it may read: published entries, its own drafts, its own rows); everyone also sees the rows about their own keys and their own user (who added them, every change of their roles); managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

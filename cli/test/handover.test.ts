@@ -374,7 +374,7 @@ describe("keys create --invite", () => {
   it("--invite help says the invitation is exchanged once, within 7 days", () => {
     const create = buildProgram().commands.find((c) => c.name() === "keys")!.commands.find((c) => c.name() === "create")!;
     expect(create.options.find((o) => o.long === "--invite")!.description).toBe(
-      "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key",
+      "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key; with --json the answer also holds the ticket (fcmsi_...) alone as ticket",
     );
   });
 });

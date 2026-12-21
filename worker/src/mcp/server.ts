@@ -235,7 +235,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
     registerWrite(server, ctx, "update_collection", {
       annotations: WRITE,
       description:
-        "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. " +
+        "Update a collection's label, description, public flag, restricted flag or fields. Pass only what changes in `patch`. A switch of `restricted` answers with a warning naming the users who gain or lose access through \"*\". " +
         "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change. " +
         "To rename a field, give the field its new name and `renamedFrom: \"<old name>\"` (top-level fields only): every stored value moves to the new name " +
         "(entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, the old name is a removed field and the new name an added one. " +
@@ -296,7 +296,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       fields: z.array(z.string()).optional().describe("Only return these data fields (e.g. [\"title\"])."),
       expand: z.array(z.string()).optional().describe("Reference fields to expand into full entries instead of ids."),
       status: listStatus.optional().describe(
-        "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
+        "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request: these are for staff (contributor or above in that collection), and a contributor sees only the drafts it created. A role that reads no drafts is refused (403), never answered with published entries.",
       ),
       total: countMatches,
     },
@@ -337,7 +337,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       fields: z.array(z.string()).describe(`The number fields to add up, 1-${MAX_STATS_FIELDS} (e.g. ["amount", "qty"]).`),
       filter: listFilter,
       status: listStatus.optional().describe(
-        "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts.",
+        "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts: staff only (contributor or above in that collection; a contributor counts only its own drafts). A role that reads no drafts is refused (403).",
       ),
     },
     annotations: READ,
@@ -875,7 +875,7 @@ function registerActivityTool(server: McpServer, ctx: Ctx): void {
   const list = capsOf(ctx.env).list;
   server.registerTool("list_activity", {
     description:
-      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
+      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read (a contributor reads the rows whose entry or file it may read: published entries, its own drafts, its own rows); everyone also sees the rows about their own keys and their own user (who added them, every change of their roles); managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
       "Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. " +
       "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
       "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",

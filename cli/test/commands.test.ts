@@ -1816,7 +1816,7 @@ describe("commander wiring", () => {
         "Make a child key of your own key for one app (needs --label): it shares your key's write limits, ends no later than it, and is revoked with it",
       );
       expect(cmd.options.find((o) => o.long === "--invite")!.description).toBe(
-        "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key",
+        "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key; with --json the answer also holds the ticket (fcmsi_...) alone as ticket",
       );
     });
   });

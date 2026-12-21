@@ -247,7 +247,7 @@ export function registerKeys(program: Command): void {
       .description("Create a key for an existing user, or with --child a child key of your own (a key is shown only once)"),
   )
     .option("--child", "Make a child key of your own key for one app (needs --label): it shares your key's write limits, ends no later than it, and is revoked with it")
-    .option("--invite", "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key")
+    .option("--invite", "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key; with --json the answer also holds the ticket (fcmsi_...) alone as ticket")
     .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the invitation")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")

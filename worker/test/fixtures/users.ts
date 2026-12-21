@@ -21,7 +21,7 @@ export function tableOf(who: UserRole | RoleTable, collections?: readonly string
 
 /**
  * A context for this user (the row is not inserted; call seedUser for that): a role (with collections) or a role table. Built
- * as authentication builds it: `restricted` are the live restricted collections (none by default), `keyRoles` the calling
+ * as authentication builds it: `restricted` are the restricted collections, live or trashed (none by default), `keyRoles` the calling
  * key's own table (none by default); the context's table is the effective one (effectiveTable), the given one its stored table.
  */
 export function userCtx(

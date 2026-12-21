@@ -5,6 +5,7 @@ import type { CallerUser } from "./context";
 import { FemtoError } from "./errors";
 import { KEY_RE, TICKET_RE, hashKey } from "./key-format";
 import type { KeyLimit } from "./limits";
+import { RESTRICTED_FROM } from "./role-table";
 import { effectiveTable, topRole, type RoleTable, type UserRole } from "./roles";
 import { allows, whereKinds, type From, type WhereRule } from "./where";
 
@@ -64,8 +65,9 @@ interface ActiveKeyRow {
  * The unrevoked key with this hash, of a user who is not removed (no row otherwise), with the user's roles and the key's
  * expiry, limits and where rules (`where_rule`: the root's, a child's being its parent's, read at every request; `own_where`: a
  * child's own, null for a root key and for an app key). `root_key_id` is the key's own id, or its parent's. `key_roles` is the
- * key's own table (null: none), and `restricted` the JSON list of every live restricted collection (one row of the partial
- * index collections_restricted each), read at every request so a switch takes effect at the next one. For a caller's batch.
+ * key's own table (null: none), and `restricted` the JSON list of every restricted collection, live or in the trash
+ * (RESTRICTED_FROM: one row of the partial index collections_restricted each), read at every request so a switch takes effect
+ * at the next one. For a caller's batch.
  * A pending invitation (`ticket_until` set) is never found: its hash is its ticket's, which `bearerHash` refuses already, so
  * this is the second guard.
  */
@@ -77,7 +79,7 @@ export function keyStatement(db: D1Database, hash: string): D1PreparedStatement 
         "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, " +
         "CASE WHEN k.parent_key_id IS NULL THEN NULL ELSE k.where_rule END AS own_where, " +
         "u.id, u.name, u.roles, u.can_invite, k.roles AS key_roles, " +
-        "(SELECT json_group_array(name) FROM collections WHERE restricted = 1 AND deleted_at IS NULL) AS restricted " +
+        `(SELECT json_group_array(name) ${RESTRICTED_FROM}) AS restricted ` +
         "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id " +
         "WHERE k.hash = ? AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL",
     )

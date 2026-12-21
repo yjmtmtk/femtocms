@@ -97,10 +97,16 @@ export function assertRoleIn(ctx: Ctx, collection: string, known?: { public: boo
   });
 }
 
-/** The live restricted collections, names sorted: a fresh read, for tables that are not the caller's (the caller's was expanded at authentication). */
+/**
+ * The rows of every restricted collection, live or in the trash (the partial index collections_restricted): one predicate
+ * for the authentication statement (keyStatement) and restrictedNames. A trashed one stays restricted, so the trash list,
+ * its entries and the log stay closed to "*" while it is there, and it comes back hidden.
+ */
+export const RESTRICTED_FROM = "FROM collections WHERE restricted = 1";
+
+/** The restricted collections (RESTRICTED_FROM), names sorted: a fresh read, for tables that are not the caller's (the caller's was expanded at authentication). */
 export async function restrictedNames(ctx: Ctx): Promise<string[]> {
-  const { results } = await ctx.db
-    .prepare("SELECT name FROM collections WHERE restricted = 1 AND deleted_at IS NULL ORDER BY name").all<{ name: string }>();
+  const { results } = await ctx.db.prepare(`SELECT name ${RESTRICTED_FROM} ORDER BY name`).all<{ name: string }>();
   return results.map((r) => r.name);
 }
 

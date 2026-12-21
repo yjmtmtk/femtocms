@@ -97,7 +97,9 @@ role. Only an entry that names the collection gives one.
 ### Where it shows
 
 - **One mechanism, no new branches.** At authentication the caller's table is **expanded**. When `"*"` is reader, contributor
-  or editor, every restricted live collection that the table does not name gets an implicit `visitor` entry. The expanded
+  or editor, every restricted collection (live or in the trash) that the table does not name gets an implicit `visitor`
+  entry, so a restricted collection in the trash stays closed (its trash item, its trashed entries and its log rows) and
+  comes back closed. The expanded
   table is what `roleIn`, `readRoleIn`, `collectionsAtLeast`, `collectionsSql`, `publicMediaRole`, `widerKeys` and the MCP
   rights read. So the collections list, reads, `expand`, stats, balances, usage, private files (`mediaOpenSql`), the trash
   list, the activity log, prune and refusals all follow without a change of their own. A `"*"` of manager or admin is not
@@ -132,7 +134,10 @@ role. Only an entry that names the collection gives one.
   key tables still refuses a table naming a hidden collection (`Wider than yours in: hr-files ...`), which tells the caller
   the name is a restricted collection: the bound must hold, and the caller typed the name. (c) A reference value holding the id of an
   entry in a hidden collection, written into a field that targets another collection, is refused with
-  `referenced entry belongs to "hr-files"`: it needs an entry id the caller already holds (ids are random).
+  `referenced entry belongs to "hr-files"`: it needs an entry id the caller already holds (ids are random). (d) The log
+  rows about the caller's own user keep the table as it was written, so a `user.update` row's `detail.roles` may name a
+  collection the caller no longer reaches. (e) The log rows of a restricted collection deleted for good (the trash emptied)
+  stay visible to `"*"` staff: no collection row is left to mark the name restricted.
 - **Never wider (delegated invites, and child keys in item 6).** Both tables are expanded before `widerKeys` compares them.
   A delegate with `{"*": "editor"}` cannot give `{"hr-files": "reader"}` when `hr-files` is restricted
   (`Wider than yours in: hr-files (reader; you are visitor).`), and an invitee's `"*"` never reaches a restricted collection,
@@ -419,13 +424,14 @@ no data moved.
 ALTER TABLE collections ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0 CHECK (restricted IN (0, 1));
 -- NULL: the key has its user's rights; else a role table (canonical JSON), met with the user's table at every request.
 ALTER TABLE keys ADD COLUMN roles TEXT CHECK (roles IS NULL OR (json_valid(roles) AND json_type(roles) = 'object'));
--- Every authenticated request reads the restricted names: only these rows are read.
-CREATE INDEX collections_restricted ON collections (name) WHERE restricted = 1 AND deleted_at IS NULL;
+-- Every authenticated request reads the restricted names (live or in the trash): only these rows are read.
+CREATE INDEX collections_restricted ON collections (name) WHERE restricted = 1;
 UPDATE settings SET value = '20' WHERE key = 'schema_version';
 ```
 
 - **Authentication stays one statement.** `keyStatement` adds `k.roles AS key_roles` and
-  `(SELECT json_group_array(name) FROM collections WHERE restricted = 1 AND deleted_at IS NULL) AS restricted`. The subquery
+  `(SELECT json_group_array(name) FROM collections WHERE restricted = 1) AS restricted`, the predicate `restrictedNames`
+  shares (one constant). A restricted collection in the trash is still read: it stays closed while it is there. The subquery
   reads only the partial index, so its cost is the number of restricted collections. *Left to the builder:* skip the subquery
   with a `CASE` on the table's `"*"` when no expansion can apply (no `"*"` of reader, contributor or editor) and the key has
   no table.

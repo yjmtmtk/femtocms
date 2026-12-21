@@ -46,7 +46,7 @@ beforeEach(async () => {
 describe("query plans", () => {
   it("the key statement reads only the restricted collections, through collections_restricted", async () => {
     const sql = (keyStatement(env.DB, "h") as unknown as { statement: string }).statement;
-    expect(sql).toContain("restricted = 1 AND deleted_at IS NULL");
+    expect(sql).toContain("FROM collections WHERE restricted = 1)");
     const p = await planOf(sql, ["h"]);
     expect(p).toMatch(/SCAN collections USING (COVERING )?INDEX collections_restricted$/m);
   });

@@ -705,7 +705,7 @@ describe("migrations", () => {
     expect(await names("collections")).toEqual([{ name: "restricted", type: "INTEGER", notnull: 1 }]);
     expect(await names("keys")).toEqual([{ name: "roles", type: "TEXT", notnull: 0 }]);
     const index = await env.DB.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'collections_restricted'").first<{ sql: string }>();
-    expect(index?.sql).toContain("WHERE restricted = 1 AND deleted_at IS NULL");
+    expect(index?.sql).toMatch(/WHERE restricted = 1$/);
     // Every key row keeps its other columns; every existing key still authenticates as its user.
     const rowAfter = (await env.DB.prepare("SELECT * FROM keys ORDER BY id").all()).results.map(({ roles: _roles, ...r }) => r);
     expect(rowAfter).toEqual(rowBefore);

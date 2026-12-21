@@ -246,13 +246,44 @@ describe("restricted collections", () => {
     expect((await api("GET", "/api/later", { key: K })).status).toBe(200);
 
     await trashCollection(admin(), "hr-files");
-    expect(await restrictedNames(admin())).toEqual(["later"]); // only live collections are restricted
+    expect(await restrictedNames(admin())).toEqual(["hr-files", "later"]); // a trashed restricted collection stays restricted
     const trashed = (await listTrash(admin())).find((t) => t.type === "collection")!;
     await restoreFromTrash(admin(), trashed.id);
     expect(await restrictedNames(admin())).toEqual(["hr-files", "later"]);
     expect((await api("GET", "/api/hr-files", { key: reader })).status).toBe(404);
     expect((await api("GET", "/api/hr-files", { key: K })).status).toBe(200);
     expect(await names(reader)).toEqual(["memo", "news"]);
+  });
+
+  it('a restricted collection in the trash stays hidden from "*" staff: no trash item, no entry item, no log row; restored, still hidden', async () => {
+    const ed = await userKey({ "*": "editor" }, "ed");
+    const co = await userKey({ "*": "contributor" }, "co");
+    const gone = (await created("POST", "/api/hr-files", { data: { title: "salary review" }, status: "published" })).id;
+    expect((await api("DELETE", `/api/hr-files/${gone}`, { key: K })).status).toBe(204);
+    expect((await api("DELETE", "/api/collections/hr-files", { key: K })).status).toBeLessThan(300);
+
+    const trash = async (key: string) => (await json(await api("GET", "/api/trash", { key }))).items as { type: string; id: string; title: string }[];
+    const log = async (key: string) => (await json(await api("GET", "/api/activity?limit=200", { key }))).items as { collection: string | null; targetId: string | null }[];
+    const hrRows = (rows: { collection: string | null; targetId: string | null }[]) =>
+      rows.filter((r) => r.collection === "hr-files" || r.targetId === hrId || r.targetId === gone);
+    const seesNothing = async () => {
+      for (const key of [ed, co]) {
+        const items = await trash(key);
+        expect(items.filter((t) => t.title === "hr-files" || t.id === gone || t.id === hrId)).toEqual([]);
+        expect(hrRows(await log(key))).toEqual([]);
+      }
+    };
+    await seesNothing();
+    const all = await trash(K);
+    const hr = all.find((t) => t.type === "collection" && t.title === "hr-files")!;
+    expect(hr).toBeDefined();
+    expect(all.some((t) => t.id === gone)).toBe(true);
+    expect(hrRows(await log(K)).length).toBeGreaterThan(0);
+
+    expect((await api("POST", `/api/trash/${hr.id}/restore`, { key: K })).status).toBe(200);
+    expect((await api("GET", "/api/hr-files", { key: ed })).status).toBe(404);
+    expect((await api("GET", "/api/hr-files", { key: co })).status).toBe(404);
+    await seesNothing();
   });
 
   it('switching restricted off opens it to "*" at the next request', async () => {

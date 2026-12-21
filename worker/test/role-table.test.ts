@@ -440,13 +440,13 @@ describe("restricted collections (0.37.0)", () => {
   const R = ["ledger"];
   const thrown = (f: () => void) => { try { f(); } catch (x) { return x as FemtoError; } return null; };
 
-  it("restrictedNames reads the live restricted collections, sorted", async () => {
+  it("restrictedNames reads the restricted collections, live or in the trash, sorted", async () => {
     expect(await restrictedNames(admin())).toEqual([]);
     await createCollection(admin(), { name: "hr", public: false, restricted: true, fields: title });
     await updateCollection(admin(), "ledger", { restricted: true });
     expect(await restrictedNames(admin())).toEqual(["hr", "ledger"]);
     await trashCollection(admin(), "hr");
-    expect(await restrictedNames(admin())).toEqual(["ledger"]);
+    expect(await restrictedNames(admin())).toEqual(["hr", "ledger"]);
   });
 
   it('a "*" of reader, contributor or editor does not reach a restricted collection; a named entry, a manager and an admin do', async () => {

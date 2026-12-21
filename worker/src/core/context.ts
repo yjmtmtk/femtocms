@@ -28,7 +28,7 @@ export interface CallerUser {
    * nor the key's own names them (effectiveTable). They answer as unknown names, and no "Your roles" line names them.
    */
   hidden: readonly string[];
-  /** Every live restricted collection, as the authentication statement read them. */
+  /** Every restricted collection, live or in the trash, as the authentication statement read them. */
   restricted: readonly string[];
   /** Whether the caller may invite people (a delegate): the user's, but false on a key with its own table. */
   canInvite: boolean;

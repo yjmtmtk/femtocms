@@ -13,7 +13,8 @@ femtocms is a place for your data that your AI runs, with no admin UI. It runs o
 | Bookings with limited seats | `npx femtocms guide form --reservations` |
 | Stock, points, anything that must never go below 0 | [Ledgers](docs/reference.md#ledgers): keep the moves as lines, never a number you overwrite |
 | Totals and averages (sales, hours) | [Stats](docs/reference.md#stats) |
-| A shared board for AI agents, one key each with a write limit | [Users and roles](docs/reference.md#users-and-roles): a `contributor` user per agent, limited to the board |
+| A shared board for AI agents, one key each with a write limit | [Users and roles](docs/reference.md#users-and-roles): a user per agent with `--roles board=contributor` |
+| A department runs its own part (its collections, its own people) | [Delegated invites](docs/reference.md#delegated-invites): `--roles reader,sales=editor --can-invite` for the department head |
 | A screen of your own (Muse, ChatGPT Sites, any app with a server) | [HTTP API](docs/reference.md#http-api), with the key kept on that server |
 
 `npx femtocms guide` lists the guides. Everything runs on your machine first (`femtocms dev`); Cloudflare comes in only when you `deploy`.
@@ -86,14 +87,14 @@ You start on your own machine. No Cloudflare account is needed until step 5.
 
 ## Teammates
 
-Everyone, a person or an AI agent, is a **user** with one role: `admin`, `manager`, `editor`, `contributor`, `reader` or `submitter`. To give a teammate (and their AI) access:
+Everyone, a person or an AI agent, is a **user** with one role table: a role per collection (`admin`, `manager`, `editor`, `contributor`, `reader` or `submitter`), with `*` for every other collection. To give a teammate (and their AI) access:
 
 ```sh
-npx femtocms users add hanako --role contributor
+npx femtocms users add hanako --roles contributor                # contributor everywhere; --roles reader,news=editor edits news and reads the rest
 npx femtocms keys create hanako --invite     # prints a short note with a one-time invitation to send to her (she exchanges it once for her own key; add --website <url> to name the public site)
 ```
 
-While you build, these work on the local site as they are. For a teammate, run them on the deployed site (from the deploy folder, or with `--profile <name>` after `femtocms login`): a key made on the local site cannot be reached from anywhere else. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. A user can be limited to some collections (`--collections news,events`), a key can end on a date (`--expires 30d`), be capped (`--limit 5/minute`) or work only from some addresses (`--ip 203.0.113.0/24`, `--host admin.example.com`), a `submitter` key lets a public form only create drafts: the site's own server holds it and posts the form (a Worker of your own, a PHP file on the same host, a Node route; `deploy --site` and `femtocms php` serve pages only) (`femtocms guide form`; `guide form --reservations` adds bookings with limited seats, a [ledger](docs/reference.md#ledgers)). Roles and rights: [Users and roles](docs/reference.md#users-and-roles). Anyone but a submitter can give their own key a new secret with `npx femtocms keys rotate` (use `--revoke-children` if it may have leaked) and make child keys for apps with `keys create --child --label <app>`: [Your own keys](docs/reference.md#your-own-keys).
+While you build, these work on the local site as they are. For a teammate, run them on the deployed site (from the deploy folder, or with `--profile <name>` after `femtocms login`): a key made on the local site cannot be reached from anywhere else. A contributor drafts and asks for a review; an editor also publishes; a manager also adds and removes people (from their AI too, with `invite_user`) and empties the trash, so a client can run a site that someone else built. A user can work in some collections only (`--roles news=editor,events=editor`), and a department head with `--can-invite` invites their own team, never wider than themselves; a key can end on a date (`--expires 30d`), be capped (`--limit 5/minute`) or work only from some addresses (`--ip 203.0.113.0/24`, `--host admin.example.com`), a `submitter` key lets a public form only create drafts: the site's own server holds it and posts the form (a Worker of your own, a PHP file on the same host, a Node route; `deploy --site` and `femtocms php` serve pages only) (`femtocms guide form`; `guide form --reservations` adds bookings with limited seats, a [ledger](docs/reference.md#ledgers)). Roles and rights: [Users and roles](docs/reference.md#users-and-roles). Anyone but a submitter can give their own key a new secret with `npx femtocms keys rotate` (use `--revoke-children` if it may have leaked) and make child keys for apps with `keys create --child --label <app>`: [Your own keys](docs/reference.md#your-own-keys).
 
 ## Commands
 
@@ -108,7 +109,7 @@ While you build, these work on the local site as they are. For a teammate, run t
 | `collections …` / `entries …` / `media …` / `preview …` / `trash …` | Manage content (`collections create --file news.json` makes a collection; `femtocms guide news` prints a news definition). |
 | `entries batch <collection> --file <items.json>` | Create or update many entries from a JSON file, in batches of the site's size; each batch is all or nothing. |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
-| `users …` / `keys …` | Add users with a role, then invite them (`users add <name> --role contributor`, then `keys create <name> --invite`); `keys rotate` gives your own key a new secret. |
+| `users …` / `keys …` | Add users with a role table, then invite them (`users add <name> --roles contributor`, then `keys create <name> --invite`); `users update` changes roles, the invite permission or the name; `keys rotate` gives your own key a new secret. |
 | `activity` | See what happened on the site, who did it and why (`--since 1d`, `--user <name>`; what your role may read). Every write command takes `-m "<why>"`. |
 | `webhook [url]` | Rebuild a static site when the public content changes (production only; `webhook --clear` removes it). |
 | `export` / `import` / `login` / `logout` | Backups and saved connections. |

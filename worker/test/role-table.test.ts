@@ -365,6 +365,17 @@ describe("per collection: media, trash, log", () => {
 
   it('{ "*": editor, payroll: reader } cannot move payroll\'s private files to the trash, with or without force; public media moves', async () => {
     const t = userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t");
+    // payrollFile has no uploader on record and no entry holds it: a reader in payroll cannot open it, so it is missing.
+    for (const ids of [[payrollFile], [oldPublic, payrollFile]]) {
+      for (const force of [false, true]) {
+        await expect(trashMediaMany(t, ids, { force })).rejects.toMatchObject({
+          code: "not_found", message: `Media not found (or already in the trash): ${payrollFile}`,
+          hint: "See the existing media with media list, or list_media over MCP; nothing was moved.",
+        });
+      }
+    }
+    // Once a published payroll entry holds it, the reader opens it, and the refusal says why it cannot move it.
+    await createEntry(admin(), "payroll", { data: { title: payrollFile }, status: "published" });
     const hint = "Leave them, or ask an editor of their collection, a manager or an admin to do this.";
     for (const ids of [[payrollFile], [oldPublic, payrollFile]]) {
       await expect(trashMediaMany(t, ids)).rejects.toMatchObject({
@@ -378,8 +389,8 @@ describe("per collection: media, trash, log", () => {
     }
     expect((await getMediaRecord(admin(), payrollFile)).id).toBe(payrollFile); // still live
     expect(await trashMediaMany(t, [oldPublic, newsFile])).toEqual({ trashed: [oldPublic, newsFile] });
-    // The plain "*": editor still moves every file, private ones included.
-    expect(await trashMediaMany(whole(), [payrollFile])).toEqual({ trashed: [payrollFile] });
+    // The plain "*": editor still moves every file, private ones included (with force: the entry above uses it).
+    expect(await trashMediaMany(whole(), [payrollFile], { force: true })).toEqual({ trashed: [payrollFile] });
   });
 
   it('usage counts entries, revisions and media only of the collections the user reads; "*": editor answers as an admin does', async () => {

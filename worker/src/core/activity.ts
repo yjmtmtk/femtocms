@@ -293,6 +293,8 @@ export async function listActivity(
   let connection = "a.connection";
   /** A read by branches (a table without "*"): their union finds the page's ids. */
   let union: string[] | null = null;
+  /** A WITH clause the branches share (the band's rule, written once). */
+  let shared = "";
   if (canManagePeople(ctx.role)) {
     // A manager's reach (an admin's child key's too), its binds as numbered parameters (repeated uses share them).
     const reach = numbered(reachSql(ctx, "u"));
@@ -335,7 +337,7 @@ export async function listActivity(
     // A delegate also reads the user and key rows of the users they invited now (call: what a delegate reads).
     const others: string[] = [];
     if (isDelegate(ctx)) {
-      const id = param(ctx.user!.id);
+      const id = me();
       others.push(`((a.target_type = 'user' AND a.target_id IN (SELECT id FROM users WHERE invited_by = ${id})) OR ` +
         `(a.target_type = 'key' AND a.target_id IN (SELECT k.id FROM keys k JOIN users u ON u.id = k.user_id WHERE u.invited_by = ${id})))`);
     }
@@ -368,8 +370,15 @@ export async function listActivity(
       const json = once(() => param(JSON.stringify(set.only)));
       const bound = once(() => param(offset + limit + 1));
       const branch = (from: string, terms: string[]) => `SELECT * FROM (SELECT a.id, a.at FROM ${from}${whereSql(terms)} ${order} LIMIT ${bound()})`;
+      // The band's rule is written once, as a view each band branch looks a row up in by id (one more primary-key lookup per
+      // row): copied into 100 branches it would pass D1's 100,000-byte limit on a statement. NOT MATERIALIZED: never built
+      // whole, only searched for the row at hand.
+      const seen = once(() => {
+        shared = `WITH seen(id) AS NOT MATERIALIZED (SELECT a.id FROM activity a WHERE ${band()}) `;
+        return "EXISTS (SELECT 1 FROM seen WHERE seen.id = a.id)";
+      });
       union = set.only.map((name, i) =>
-        branch("activity a", [...filters, ...staff, `a.collection = json_extract(${json()}, '$[${i}]')`, ...(edits(name) ? [] : [band()])]));
+        branch("activity a", [...filters, ...staff, `a.collection = json_extract(${json()}, '$[${i}]')`, ...(edits(name) ? [] : [seen()])]));
       if (params.collection === undefined && reads) {
         union.push(branch("activity a INDEXED BY activity_public_media", [...filters, ...staff, "a.target_type = 'media' AND a.collection IS NULL"]));
       }
@@ -385,7 +394,7 @@ export async function listActivity(
     `a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.message, a.action, a.target_type, ` +
     "a.target_id, NULLIF(a.collection, '') AS collection, a.label, a.detail";
   const sql = union
-    ? `SELECT ${columns} FROM (SELECT id, at FROM (${unionAll(union)}) ORDER BY at DESC, id DESC LIMIT ${param(limit + 1)} ` +
+    ? `${shared}SELECT ${columns} FROM (SELECT id, at FROM (${unionAll(union)}) ORDER BY at DESC, id DESC LIMIT ${param(limit + 1)} ` +
       `OFFSET ${param(offset)}) p JOIN activity a ON a.id = p.id ORDER BY p.at DESC, p.id DESC`
     : `SELECT ${columns} FROM activity a${whereSql(where)} ${order} LIMIT ${param(limit + 1)} OFFSET ${param(offset)}`;
   const page = ctx.db.prepare(sql).bind(...binds);

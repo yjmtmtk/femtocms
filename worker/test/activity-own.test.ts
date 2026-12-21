@@ -162,6 +162,71 @@ describe("a contributor's rows follow their target", () => {
   });
 });
 
+describe("mixed tables", () => {
+  /** `news` (public) and `inbox` (private), each with a draft by someone else (c2) and a published entry. */
+  const site = async () => {
+    await createCollection(admin(), { name: "news", fields: [{ name: "title", type: "text" }] });
+    await createCollection(admin(), { name: "inbox", public: false, fields: [{ name: "title", type: "text" }] });
+    const c2 = userCtx({ "*": "contributor" }, "u_c2", "c2");
+    return {
+      newsDraft: (await createEntry(c2, "news", { data: { title: "n draft" } })).id,
+      newsPub: (await createEntry(admin(), "news", { data: { title: "n pub" }, status: "published" })).id,
+      inboxDraft: (await createEntry(c2, "inbox", { data: { title: "i draft" } })).id,
+      inboxPub: (await createEntry(admin(), "inbox", { data: { title: "i pub" }, status: "published" })).id,
+    };
+  };
+
+  it("an editor of news and a contributor of inbox (branches; \"*\" contributor and news editor: the walk) see every news row and not another's inbox draft", async () => {
+    const e = await site();
+    for (const table of [{ news: "editor", inbox: "contributor" }, { "*": "contributor", news: "editor" }] as RoleTable[]) {
+      const seen = await actions(userCtx(table, "u_c1", "c1"));
+      expect(seen, JSON.stringify(table)).toEqual(expect.arrayContaining([
+        `entry.create ${e.newsDraft}`, `entry.create ${e.newsPub}`, `entry.create ${e.inboxPub}`,
+      ]));
+      expect(seen, JSON.stringify(table)).not.toContain(`entry.create ${e.inboxDraft}`);
+      // A target filter (the walk with a list) says the same.
+      expect((await listActivity(userCtx(table, "u_c1", "c1"), { target: e.newsDraft })).items).toHaveLength(1);
+      expect((await listActivity(userCtx(table, "u_c1", "c1"), { target: e.inboxDraft })).items).toEqual([]);
+    }
+  });
+});
+
+describe("the statement", () => {
+  /** The page statement listActivity runs as `ctx`, and its bound values. */
+  async function pageOf(ctx: Ctx): Promise<{ sql: string; binds: unknown[] }> {
+    let page: { sql: string; binds: unknown[] } | undefined;
+    const db = new Proxy(ctx.db, {
+      get(t, p) {
+        if (p === "prepare") {
+          return (sql: string) => {
+            const stmt = t.prepare(sql);
+            if (!sql.includes("FROM activity a")) return stmt;
+            return { bind: (...binds: unknown[]) => ((page = { sql, binds }), stmt.bind(...binds)) };
+          };
+        }
+        const v = Reflect.get(t, p) as unknown;
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+    });
+    await listActivity({ ...ctx, db }, { since: "2026-01-01", action: "entry." });
+    return page!;
+  }
+
+  it("stays under D1's 100,000 bytes and 100 bound values for 100 contributor collections, or 50 and 50 editor ones, with delegate and own branches", async () => {
+    const names = Array.from({ length: 100 }, (_, i) => `n${String(i).padStart(3, "0")}`);
+    const tables: RoleTable[] = [
+      Object.fromEntries(names.map((n) => [n, "contributor"])),
+      Object.fromEntries(names.map((n, i) => [n, i % 2 ? "editor" : "contributor"])),
+    ];
+    for (const table of tables) {
+      const { sql, binds } = await pageOf(userCtx(table, "u_dee", "dee", null, { canInvite: true }));
+      expect(new TextEncoder().encode(sql).length).toBeLessThan(100_000);
+      expect(binds.length).toBeLessThanOrEqual(100);
+      expect(sql).toContain("invited_by");
+    }
+  });
+});
+
 describe("the branches", () => {
   it("the branches stay within the compound limit", async () => {
     const names = Array.from({ length: 12 }, (_, i) => `c${String(i).padStart(2, "0")}`);

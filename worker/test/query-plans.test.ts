@@ -330,6 +330,14 @@ describe("activity log plans", () => {
     expect(target).not.toMatch(/activity_collection|activity_at\b/);
   });
 
+  it("a contributor's band branch searches activity_collection bounded, and looks each row up once by id for the band's rule", async () => {
+    const ctx = userCtx({ news: "editor", inbox: "contributor" }, "u_co", "co");
+    const p = await activityPlan(ctx);
+    expect(p.match(/SEARCH a USING INDEX activity_collection \(collection=\?\)/g), p).toHaveLength(2);
+    expect(p, p).toMatch(/CORRELATED SCALAR SUBQUERY[\s\S]*SEARCH a USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+    expect(p, p).not.toMatch(/activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)|MATERIALIZE seen/);
+  });
+
   it("a reader reads its own rows on activity_target, never walking the log", async () => {
     const reader = userCtx("reader", "u_r", "r");
     const p = await activityPlan(reader);

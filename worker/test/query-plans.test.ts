@@ -6,6 +6,7 @@ import { balanceAssertion, groupSumsSql, type Ledger, ledgerPageSql, wholeLedger
 import { batchUniqueSql } from "../src/core/batch";
 import { indexDdl } from "../src/core/indexes";
 import { keyStatement } from "../src/core/key-auth";
+import { mediaOpenSql } from "../src/core/media-access";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
@@ -157,6 +158,23 @@ describe("query plans", () => {
     expect(list).not.toMatch(/TEMP B-TREE/);
     const trash = await planOf("SELECT id, filename, deleted_at FROM media WHERE deleted_at IS NOT NULL", []);
     expect(trash).toMatch(/USING INDEX media_trashed/);
+  });
+
+  it("a contributor's media list makes the held list once (a list subquery, not a correlated one) and still walks media_recent", async () => {
+    const ctx = userCtx({ "*": "reader", posts: "contributor" }, "u_c", "c");
+    const open = mediaOpenSql(ctx, { many: true });
+    const p = await planOf(
+      `SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 11 OFFSET 0`, open.binds,
+    );
+    expect(p).toMatch(/SCAN m USING INDEX media_recent/);
+    expect(p).not.toMatch(/TEMP B-TREE|CORRELATED LIST/);
+    // The held list: collections, their entries (an index search), the items of each, then the media row by its id.
+    expect(p).toMatch(/SEARCH c USING INDEX sqlite_autoindex_collections_2 \(name=\?\)\n(.*\n)*SEARCH e USING INDEX entries_\w+ \(collection_id=\? AND deleted_at=\?\)\n(.*\n)*SCAN j VIRTUAL TABLE INDEX \d+:\n(.*\n)*SEARCH m2 USING INDEX sqlite_autoindex_media_1 \(id=\?\)/);
+    expect(p).toMatch(/SEARCH m3 USING INDEX media_collection/);
+    expect(p).toMatch(/CORRELATED SCALAR SUBQUERY \d+\nSEARCH m4 USING INDEX media_collection \(collection=\?\)/); // an entry past HELD_SPLIT_MAX only
+    // One file (no `many`): heldBy, the per-row scan of the file's collection.
+    const one = mediaOpenSql(ctx);
+    expect(await planOf(`SELECT m.* FROM media m WHERE m.id = ? AND ${one.sql}`, ["m_000000000001", ...one.binds])).toMatch(/CORRELATED SCALAR SUBQUERY/);
   });
 
   it("the signature's parts are index reads", async () => {

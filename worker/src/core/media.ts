@@ -358,7 +358,7 @@ export async function listMedia(
   assertStaff(ctx);
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const open = mediaOpenSql(ctx);
+  const open = mediaOpenSql(ctx, { many: true });
   const page = ctx.db
     .prepare(`SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`)
     .bind(...open.binds, limit + 1, offset);

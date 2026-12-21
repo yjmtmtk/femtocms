@@ -325,7 +325,7 @@ export async function listActivity(
     const editors = collectionsAtLeast(ctx, "editor");
     const edits = (name: string) => (editors.all ? !editors.except.includes(name) : editors.only.includes(name));
     const band = once(() => {
-      const open = numbered(mediaOpenSql(ctx, { alias: "m" }));
+      const open = numbered(mediaOpenSql(ctx, { alias: "m", many: true }));
       return `(a.user_id = ${me()} OR a.target_type = 'collection' OR ` +
         `(a.target_type = 'entry' AND EXISTS (SELECT 1 FROM entries e WHERE e.id = a.target_id AND (e.status = 'published' OR e.created_by = ${me()}))) OR ` +
         `(a.target_type = 'media' AND EXISTS (SELECT 1 FROM media m WHERE m.id = a.target_id AND ${open})))`;

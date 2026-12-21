@@ -67,6 +67,47 @@ const heldBy = (a: string, readable: string) =>
   `EXISTS (SELECT 1 FROM entries e JOIN collections c ON c.id = e.collection_id WHERE c.name = ${a}.collection ` +
   `AND e.deleted_at IS NULL AND instr(e.data, ${a}.id) > 0 AND ${readable})`;
 
+/** An entry longer than this (characters) is checked against each file of its collection, not split (heldOnce). */
+export const HELD_SPLIT_MAX = 200_000;
+
+/**
+ * heldBy for many rows at once (`many`): the ids of the files private to a collection where the caller is a contributor or
+ * a reader (not an editor) that a live entry there it reads holds, as one subquery that SQLite runs once per statement (it
+ * names no outer row), not once per media row. Only the collections that hold a file the caller did not upload are read.
+ * Each such entry is read once and split at every "m_" (its text, quoted as a JSON string, becomes a JSON array whose items
+ * after the first start with "m_"); the first 14 characters of each item are looked up as a media id. An id is "m_" and 12
+ * of [0-9a-z], so it never holds another "m_": every place the text holds an id starts an item, as MEDIA_ID_IN_TEXT finds
+ * it. An entry longer than HELD_SPLIT_MAX characters is instead checked with instr against each file of its collection,
+ * so no quoted copy nears D1's 2 MB value limit. Rows: the files of the band, the collections and those entries once, and
+ * one lookup per "m_" in them, instead of the collection's entries for every media row a page passes over.
+ */
+function heldOnce(ctx: Ctx, me: string | null, now: string): OpenSql | null {
+  const reader = collectionsSql(ctx, "reader", "m3.collection");
+  const editor = collectionsSql(ctx, "editor", "m3.collection");
+  if (reader.sql === "0" || editor.sql === "1") return null;
+  const band = [reader, notIn(editor)].filter((x) => x.sql !== "1");
+  const contributor = collectionsSql(ctx, "contributor", "c.name");
+  const live = "e.status = 'published' AND e.published_at <= ? AND (e.unpublish_at IS NULL OR e.unpublish_at > ?)";
+  const readable = contributor.sql === "0"
+    ? { sql: live, binds: [now, now] }
+    : contributor.sql === "1"
+      ? { sql: "(e.status = 'published' OR e.created_by = ?)", binds: [me] }
+      : { sql: `CASE WHEN ${contributor.sql} THEN (e.status = 'published' OR e.created_by = ?) ELSE ${live} END`, binds: [...contributor.binds, me, now, now] };
+  const split =
+    `CASE WHEN length(e.data) <= ${HELD_SPLIT_MAX} THEN '[' || replace(json_quote(e.data), 'm_', '","m_') || ']' ` +
+    "ELSE (SELECT json_group_array(m4.id) FROM media m4 WHERE m4.collection = c.name AND instr(e.data, m4.id) > 0) END";
+  return {
+    // CROSS JOIN keeps this order (collections, their entries, the items, the media id lookup): no other order reads each
+    // entry once.
+    sql: `(SELECT m2.id FROM collections c CROSS JOIN entries e CROSS JOIN json_each(${split}) j CROSS JOIN media m2 ` +
+      "WHERE m2.id = substr(j.value, 1, 14) AND c.deleted_at IS NULL AND c.name IN (SELECT m3.collection FROM media m3 WHERE m3.collection IS NOT NULL" +
+      `${band.map((x) => ` AND ${x.sql}`).join("")} AND NOT ${uploadedBy("m3")}) ` +
+      `AND e.collection_id = c.id AND e.deleted_at IS NULL AND ${readable.sql} AND instr(e.data, 'm_') > 0 ` +
+      "AND substr(j.value, 1, 2) = 'm_' AND m2.collection = c.name)",
+    binds: [...band.flatMap((x) => x.binds), me, ...readable.binds],
+  };
+}
+
 /**
  * The file was uploaded by the bound user: false, never NULL, for a file of no uploader (a user-less upload, an import, a
  * row from before 0.11.0) or a caller without a user, so the whole condition stays true or false and `NOT` of it holds.
@@ -82,12 +123,16 @@ const uploadedBy = (a: string) => `IFNULL(${a}.created_by = ?, 0)`;
  * private to `held.collection` that open whoever asks.
  */
 export function mediaOpenSql(
-  ctx: Ctx, opts: { alias?: string; held?: { collection: string; ids: string[] }; min?: "reader" | "editor" } = {},
+  ctx: Ctx, opts: { alias?: string; held?: { collection: string; ids: string[] }; min?: "reader" | "editor"; many?: boolean } = {},
 ): OpenSql {
   const a = aliasOf(opts.alias);
   const parts = [`${a}.collection IS NULL`];
   const binds: unknown[] = [];
   const push = (term: OpenSql) => { parts.push(term.sql); binds.push(...term.binds); };
+  // Before the bands: SQLite tries the terms in order, so a file an entry shown holds opens without heldBy's scan.
+  if (opts.held) {
+    push({ sql: `(${a}.collection = ? AND ${a}.id IN (SELECT value FROM json_each(?)))`, binds: [opts.held.collection, JSON.stringify(opts.held.ids)] });
+  }
   if (ctx.role !== "public" && ctx.role !== "submitter") {
     const editor = collectionsSql(ctx, "editor", "name");
     const all = liveCollections(a, [editor]);
@@ -95,24 +140,23 @@ export function mediaOpenSql(
     if (opts.min !== "editor") {
       const contributor = collectionsSql(ctx, "contributor", "name");
       const me = ctx.user?.id ?? null;
+      const now = ctx.now().toISOString();
+      const live = "e.status = 'published' AND e.published_at <= ? AND (e.unpublish_at IS NULL OR e.unpublish_at > ?)";
+      const once = opts.many ? heldOnce(ctx, me, now) : null;
+      // `many`: one held list for both bands (heldOnce), else a scan of the file's collection per row (heldBy).
+      const held = (readable: string, readableBinds: unknown[]): OpenSql =>
+        once ? { sql: `${a}.id IN ${once.sql}`, binds: once.binds } : { sql: heldBy(a, readable), binds: readableBinds };
       const own = liveCollections(a, [contributor, notIn(editor)]);
       if (own) {
-        push({
-          sql: `(${own.sql} AND (${uploadedBy(a)} OR ${heldBy(a, "(e.status = 'published' OR e.created_by = ?)")}))`,
-          binds: [...own.binds, me, me],
-        });
+        const h = held("(e.status = 'published' OR e.created_by = ?)", [me]);
+        push({ sql: `(${own.sql} AND (${uploadedBy(a)} OR ${h.sql}))`, binds: [...own.binds, me, ...h.binds] });
       }
       const read = liveCollections(a, [collectionsSql(ctx, "reader", "name"), notIn(contributor)]);
       if (read) {
-        const now = ctx.now().toISOString();
-        const live = "e.status = 'published' AND e.published_at <= ? AND (e.unpublish_at IS NULL OR e.unpublish_at > ?)";
-        push({ sql: `(${read.sql} AND (${uploadedBy(a)} OR ${heldBy(a, live)}))`, binds: [...read.binds, me, now, now] });
+        const h = held(live, [now, now]);
+        push({ sql: `(${read.sql} AND (${uploadedBy(a)} OR ${h.sql}))`, binds: [...read.binds, me, ...h.binds] });
       }
     }
-  }
-  if (opts.held) {
-    parts.push(`(${a}.collection = ? AND ${a}.id IN (SELECT value FROM json_each(?)))`);
-    binds.push(opts.held.collection, JSON.stringify(opts.held.ids));
   }
   return { sql: `(${parts.join(" OR ")})`, binds };
 }

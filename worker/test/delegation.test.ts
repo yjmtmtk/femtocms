@@ -1,0 +1,267 @@
+import { env } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Ctx } from "../src/core/context";
+import { exportData, importData } from "../src/core/transfer";
+import { addUser, removeUser, updateUser } from "../src/core/users";
+import { holdWrite } from "./fixtures/held-db";
+import { OWNER_KEY as K, api as request, withOwner } from "./fixtures/http";
+import { appKey, type Out } from "./fixtures/mcp";
+import { seedUser, userCtx, userKey } from "./fixtures/users";
+
+// 0.36.0: a user with canInvite (a delegate) adds and manages only their own invitees, never wider than themselves, one
+// level deep. A manager or admin gives and takes canInvite.
+
+const api = (method: string, path: string, key: string, body?: unknown) => request(method, path, { key, body });
+const answer = async (res: Response) => ({ status: res.status, body: (await res.json()) as Out });
+
+const DEE = { news: "editor", column: "contributor" } as const;
+const dee = () => userCtx(DEE, "u_dee", "dee", null, { canInvite: true });
+const owner = () => userCtx("admin", "u_owner", "owner");
+
+const CAN_INVITE_HINT =
+  "Give canInvite to a user who works as a contributor or editor in some collection, or pass canInvite: false with the change (--no-can-invite).";
+const PEOPLE_REFUSED = {
+  code: "forbidden", message: "This operation requires the manager or admin role",
+  hint: "Ask a manager or admin to do this, or to give you the invite permission.",
+};
+const notYours = (name: string) => ({
+  code: "forbidden", message: "You manage only the users you invited", hint: `Ask a manager or admin to change "${name}".`,
+});
+const KIND_REFUSED = {
+  code: "forbidden", message: "You can give only reader, contributor and editor, with at least one contributor or editor",
+  hint: "Ask a manager or admin for anything else.",
+};
+const NO_GIVING = { code: "forbidden", message: "Only a manager or admin gives the invite permission" };
+
+let miaKey: string;
+let deeKey: string;
+let edKey: string;
+beforeEach(async () => {
+  await withOwner();
+  miaKey = await userKey("manager", "mia");
+  deeKey = await userKey(DEE, "dee", "u_dee", { canInvite: true });
+  edKey = await userKey("editor", "ed");
+  for (const name of ["news", "column", "payroll"]) {
+    expect((await api("POST", "/api/collections", K, { name, public: name !== "payroll", fields: [{ name: "title", type: "text" }] })).status).toBe(201);
+  }
+});
+
+const userRow = (name: string) => env.DB.prepare("SELECT * FROM users WHERE name = ?").bind(name).first<Record<string, unknown>>();
+const lastLog = async (action: string, label: string) =>
+  env.DB.prepare("SELECT user_name, detail FROM activity WHERE action = ? AND label = ? ORDER BY id DESC LIMIT 1").bind(action, label)
+    .first<{ user_name: string; detail: string }>().then((r) => r && { user: r.user_name, detail: JSON.parse(r.detail) });
+const invite = async (name: string, roles: Record<string, string>, key = deeKey) => {
+  const got = await answer(await api("POST", "/api/users", key, { name, roles }));
+  expect(got.status, JSON.stringify(got.body)).toBe(201);
+  return got.body.user;
+};
+
+describe("canInvite", () => {
+  it("a manager gives and takes canInvite; a manager's and an admin's child key may too", async () => {
+    let got = await answer(await api("PATCH", "/api/users/ed", miaKey, { canInvite: true }));
+    expect(got).toMatchObject({ status: 200, body: { user: { name: "ed", canInvite: true, invitedBy: null } } });
+    expect(await lastLog("user.update", "ed")).toEqual({ user: "mia", detail: { canInvite: { from: false, to: true } } });
+    got = await answer(await api("PATCH", "/api/users/ed", miaKey, { canInvite: false }));
+    expect(got.body.user.canInvite).toBe(false);
+    got = await answer(await api("POST", "/api/users", miaKey, { name: "neo", roles: { news: "editor" }, canInvite: true }));
+    expect(got).toMatchObject({ status: 201, body: { user: { name: "neo", canInvite: true, invitedBy: null } } });
+    expect(await lastLog("user.add", "neo")).toEqual({ user: "mia", detail: { roles: { news: "editor" }, canInvite: true } });
+    // Without canInvite, user.add says nothing of it.
+    await invite("plain", { news: "editor" }, miaKey);
+    expect((await lastLog("user.add", "plain"))!.detail).toEqual({ roles: { news: "editor" } });
+    for (const child of [await appKey(miaKey), await appKey(K)]) {
+      expect((await answer(await api("PATCH", "/api/users/ed", child, { canInvite: true }))).body.user.canInvite).toBe(true);
+      expect((await answer(await api("PATCH", "/api/users/ed", child, { canInvite: false }))).body.user.canInvite).toBe(false);
+    }
+    // canInvite is a boolean.
+    got = await answer(await api("PATCH", "/api/users/ed", miaKey, { canInvite: "yes" }));
+    expect(got).toMatchObject({ status: 422, body: { error: { code: "validation_failed", issues: [{ path: "canInvite" }] } } });
+  });
+
+  it("canInvite is refused on the owner, a manager, an admin, a submitter and a readers-only table", async () => {
+    await seedUser("u_adm", "adm", "admin");
+    await seedUser("u_form", "form", { inquiries: "submitter" });
+    await seedUser("u_web", "web", "reader");
+    for (const name of ["owner", "mia", "adm", "form", "web"]) {
+      const got = await answer(await api("PATCH", `/api/users/${name}`, K, { canInvite: true }));
+      expect(got.status, name).toBe(422);
+      expect(got.body.error, name).toMatchObject({ code: "validation_failed", hint: CAN_INVITE_HINT, issues: [{ path: "canInvite" }] });
+      expect((await userRow(name))!.can_invite, name).toBe(0);
+    }
+    for (const roles of [{ "*": "manager" }, { "*": "admin" }, { "*": "reader" }, { inquiries: "submitter" }]) {
+      const got = await answer(await api("POST", "/api/users", K, { name: "x", roles, canInvite: true }));
+      expect(got.status, JSON.stringify(roles)).toBe(422);
+      expect(got.body.error.issues, JSON.stringify(roles)).toMatchObject([{ path: "canInvite" }]);
+    }
+    expect(await userRow("x")).toBeNull();
+  });
+
+  it("a table change that makes a delegate a manager must clear canInvite in the same request", async () => {
+    let got = await answer(await api("PATCH", "/api/users/dee", K, { roles: { "*": "manager" } }));
+    expect(got).toMatchObject({ status: 422, body: { error: { code: "validation_failed", issues: [{ path: "canInvite" }] } } });
+    got = await answer(await api("PATCH", "/api/users/dee", K, { roles: { news: "reader" } }));
+    expect(got.status).toBe(422);
+    got = await answer(await api("PATCH", "/api/users/dee", K, { roles: { "*": "manager" }, canInvite: false }));
+    expect(got).toMatchObject({ status: 200, body: { user: { roles: { "*": "manager" }, canInvite: false } } });
+    expect(await lastLog("user.update", "dee")).toMatchObject({ detail: { roles: { to: { "*": "manager" } }, canInvite: { from: true, to: false } } });
+  });
+});
+
+describe("a delegate's people", () => {
+  it("a delegate adds a user within the bound; invitedBy is the delegate", async () => {
+    for (const [name, roles] of [
+      ["a1", { news: "editor" }], ["a2", { news: "contributor", column: "contributor" }], ["a3", { news: "editor", column: "reader" }],
+    ] as const) {
+      const user = await invite(name, roles);
+      expect(user).toMatchObject({ name, roles, canInvite: false, invitedBy: "u_dee" });
+      expect((await userRow(name))!.invited_by).toBe("u_dee");
+      expect(await lastLog("user.add", name)).toEqual({ user: "dee", detail: { roles } });
+    }
+  });
+
+  it("a delegate is refused wider tables, other kinds, canInvite and non-invitees", async () => {
+    let got = await answer(await api("POST", "/api/users", deeKey, { name: "x", roles: { news: "editor", column: "editor" } }));
+    expect(got).toEqual({
+      status: 403, body: { error: {
+        code: "forbidden", message: "A user you invite gets no more than you have",
+        hint: "Wider than yours in: column (editor; you are contributor). Give a lower role there, or ask a manager or admin.",
+      } },
+    });
+    got = await answer(await api("POST", "/api/users", deeKey, { name: "x", roles: { "*": "reader", news: "editor" } }));
+    expect(got.body.error.hint).toBe("Wider than yours in: * (reader; you are visitor). Give a lower role there, or ask a manager or admin.");
+    got = await answer(await api("POST", "/api/users", deeKey, { name: "x", roles: { news: "editor", payroll: "reader", column: "editor" } }));
+    expect(got.body.error.hint).toBe(
+      "Wider than yours in: column (editor; you are contributor), payroll (reader; you are visitor). Give a lower role there, or ask a manager or admin.",
+    );
+    for (const roles of [{ "*": "manager" }, { inquiries: "submitter" }, { news: "reader" }, { "*": "admin" }]) {
+      expect(await answer(await api("POST", "/api/users", deeKey, { name: "x", roles })), JSON.stringify(roles)).toEqual({ status: 403, body: { error: KIND_REFUSED } });
+    }
+    expect(await answer(await api("POST", "/api/users", deeKey, { name: "x", roles: { news: "editor" }, canInvite: true })))
+      .toEqual({ status: 403, body: { error: NO_GIVING } });
+    expect(await answer(await api("POST", "/api/users", deeKey, { name: "x", roles: { news: "editor" }, canInvite: false })))
+      .toEqual({ status: 403, body: { error: NO_GIVING } });
+    expect(await userRow("x")).toBeNull();
+    expect(await answer(await api("PATCH", "/api/users/ed", deeKey, { name: "ed2" }))).toEqual({ status: 403, body: { error: notYours("ed") } });
+    expect(await answer(await api("PATCH", "/api/users/mia", deeKey, { roles: { news: "editor" } }))).toEqual({ status: 403, body: { error: notYours("mia") } });
+    expect(await answer(await api("DELETE", "/api/users/ed", deeKey))).toEqual({ status: 403, body: { error: notYours("ed") } });
+    expect(await answer(await api("DELETE", "/api/users/dee", deeKey))).toEqual({ status: 403, body: { error: notYours("dee") } });
+    // Their own invitee: canInvite and wider tables refused too.
+    await invite("a1", { news: "editor" });
+    expect(await answer(await api("PATCH", "/api/users/a1", deeKey, { canInvite: true }))).toEqual({ status: 403, body: { error: NO_GIVING } });
+    got = await answer(await api("PATCH", "/api/users/a1", deeKey, { roles: { column: "editor" } }));
+    expect(got.body.error.message).toBe("A user you invite gets no more than you have");
+    expect((await userRow("a1"))!.roles).toBe('{"news":"editor"}');
+  });
+
+  it("an invitee cannot get canInvite", async () => {
+    await invite("hana", { news: "editor" });
+    for (const key of [miaKey, K]) {
+      expect(await answer(await api("PATCH", "/api/users/hana", key, { canInvite: true }))).toEqual({
+        status: 403, body: { error: {
+          code: "forbidden", message: '"hana" was invited by dee, so they cannot invite others',
+          hint: "Delegation goes one level only. An admin can make them independent first: femtocms users update hana --independent.",
+        } },
+      });
+    }
+    // Restoring a removed invitee with canInvite is refused the same way.
+    await api("DELETE", "/api/users/hana", miaKey);
+    const got = await answer(await api("POST", "/api/users", miaKey, { name: "hana", roles: { news: "editor" }, canInvite: true }));
+    expect(got.body.error.message).toBe('"hana" was invited by dee, so they cannot invite others');
+    expect((await userRow("hana"))!.removed_at).not.toBeNull();
+  });
+
+  it("a delegate lists only their invitees, removed ones too", async () => {
+    await invite("a1", { news: "editor" });
+    await invite("a2", { news: "contributor" });
+    await invite("other", { news: "editor" }, miaKey);
+    await api("DELETE", "/api/users/a2", deeKey);
+    const got = await answer(await api("GET", "/api/users", deeKey));
+    expect(got.status).toBe(200);
+    expect(got.body.items.map((u: Out) => [u.name, u.removedAt !== null, u.invitedBy])).toEqual([["a2", true, "u_dee"], ["a1", false, "u_dee"]]);
+    // Others still see everyone.
+    expect((await answer(await api("GET", "/api/users", miaKey))).body.items).toHaveLength(7);
+    expect((await api("GET", "/api/users", edKey)).status).toBe(403);
+  });
+
+  it("a delegate changes, removes and restores only their invitees", async () => {
+    await invite("a1", { news: "editor" });
+    let got = await answer(await api("PATCH", "/api/users/a1", deeKey, { roles: { news: "contributor", column: "reader" } }));
+    expect(got).toMatchObject({ status: 200, body: { user: { roles: { column: "reader", news: "contributor" }, invitedBy: "u_dee" } } });
+    got = await answer(await api("PATCH", "/api/users/a1", deeKey, { name: "a1b" }));
+    expect(got.body.user.name).toBe("a1b");
+    got = await answer(await api("DELETE", "/api/users/a1b", deeKey));
+    expect(got).toMatchObject({ status: 200, body: { user: { name: "a1b", removedAt: expect.any(String) } } });
+    got = await answer(await api("POST", "/api/users", deeKey, { name: "a1b", roles: { news: "editor" } }));
+    expect(got).toMatchObject({ status: 200, body: { restored: true, user: { roles: { news: "editor" }, invitedBy: "u_dee", removedAt: null } } });
+    // A removed user someone else added is not theirs to restore.
+    await invite("old", { news: "editor" }, miaKey);
+    await api("DELETE", "/api/users/old", miaKey);
+    expect(await answer(await api("POST", "/api/users", deeKey, { name: "old", roles: { news: "editor" } }))).toEqual({ status: 403, body: { error: notYours("old") } });
+    expect((await userRow("old"))!.removed_at).not.toBeNull();
+    // A manager restoring an invitee keeps invitedBy.
+    await api("DELETE", "/api/users/a1b", deeKey);
+    got = await answer(await api("POST", "/api/users", miaKey, { name: "a1b", roles: { news: "contributor" } }));
+    expect(got.body.user).toMatchObject({ invitedBy: "u_dee", roles: { news: "contributor" } });
+  });
+
+  it("when a delegate is removed or loses canInvite, a manager manages the invitees and the delegate no longer does", async () => {
+    await invite("a1", { news: "editor" });
+    await invite("a2", { news: "editor" });
+    expect((await api("PATCH", "/api/users/dee", miaKey, { canInvite: false })).status).toBe(200);
+    expect(await answer(await api("POST", "/api/users", deeKey, { name: "a3", roles: { news: "editor" } }))).toEqual({ status: 403, body: { error: PEOPLE_REFUSED } });
+    expect(await answer(await api("PATCH", "/api/users/a1", deeKey, { name: "a1b" }))).toEqual({ status: 403, body: { error: PEOPLE_REFUSED } });
+    expect((await api("GET", "/api/users", deeKey)).status).toBe(403);
+    expect((await answer(await api("PATCH", "/api/users/a1", miaKey, { roles: { news: "contributor" } }))).body.user)
+      .toMatchObject({ roles: { news: "contributor" }, invitedBy: "u_dee" });
+    expect((await api("PATCH", "/api/users/dee", miaKey, { canInvite: true })).status).toBe(200);
+    expect((await api("PATCH", "/api/users/a1", deeKey, { roles: { news: "editor" } })).status).toBe(200);
+    expect((await api("DELETE", "/api/users/dee", miaKey)).status).toBe(200);
+    expect((await api("GET", "/api/users", deeKey)).status).toBe(401);
+    expect((await api("DELETE", "/api/users/a2", miaKey)).status).toBe(200);
+    expect(await userRow("a1")).toMatchObject({ removed_at: null, invited_by: "u_dee" });
+  });
+
+  it("a delegate's write is refused when the delegate was narrowed between auth and write", async () => {
+    await invite("a1", { news: "editor" });
+    const narrow = () => env.DB.prepare("UPDATE users SET roles = '{\"news\":\"contributor\"}' WHERE id = 'u_dee'").run();
+    const restore = () => env.DB.prepare("UPDATE users SET roles = ? WHERE id = 'u_dee'").bind(JSON.stringify({ column: "contributor", news: "editor" })).run();
+    const changed = { code: "conflict", message: 'User "dee" changed while this ran' };
+    type Run = (c: Ctx) => Promise<unknown>;
+    const cases: [RegExp, Run, () => Promise<void>][] = [
+      [/^\s*INSERT INTO users/, (c) => addUser(c, { name: "z", roles: { news: "editor" } }), async () => expect(await userRow("z")).toBeNull()],
+      [/^\s*UPDATE users SET name/, (c) => updateUser(c, "a1", { roles: { news: "contributor" } }),
+        async () => expect((await userRow("a1"))!.roles).toBe('{"news":"editor"}')],
+      [/^\s*UPDATE users SET removed_at/, (c) => removeUser(c, "a1"), async () => expect((await userRow("a1"))!.removed_at).toBeNull()],
+    ];
+    for (const [match, run, check] of cases) {
+      const held = holdWrite(dee(), match);
+      const running = run(held.ctx).then(() => null, (e: unknown) => e);
+      await held.reached;
+      await narrow();
+      held.release();
+      expect(await running, String(match)).toMatchObject(changed);
+      await check();
+      await restore();
+    }
+  });
+
+  it("a delegate whose own table was stored by import invites", async () => {
+    const dump = await exportData(owner());
+    await env.DB.exec("DELETE FROM collections");
+    for (const u of dump.users!) if (u.id === "u_dee") (u as { roles: unknown }).roles = { news: "editor", column: "contributor" };
+    await importData(owner(), { data: dump });
+    expect((await userRow("dee"))!.roles).toBe('{"column":"contributor","news":"editor"}');
+    expect((await userRow("dee"))!.can_invite).toBe(1);
+    const user = await invite("a1", { news: "editor" });
+    expect(user.invitedBy).toBe("u_dee");
+  });
+
+  it("POST /api/users from a plain editor is 403 before the body is read", async () => {
+    for (const [method, path] of [["POST", "/api/users"], ["PATCH", "/api/users/dee"], ["POST", "/api/users/dee/keys"]] as const) {
+      const got = await answer(await request(method, path, { key: edKey, body: "{not json" }));
+      expect(got, `${method} ${path}`).toEqual({ status: 403, body: { error: PEOPLE_REFUSED } });
+    }
+    expect(await answer(await request("POST", "/api/users", { body: "{not json" }))).toMatchObject({ status: 401 });
+  });
+
+});

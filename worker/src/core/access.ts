@@ -185,6 +185,20 @@ export function requireManager(ctx: Ctx): void {
   throw new FemtoError("forbidden", "This operation requires the manager or admin role", { hint: "Ask a manager or admin to do this." });
 }
 
+/** A delegate: a user caller with canInvite who is not a manager or admin. They manage only the users they invited. */
+export function isDelegate(ctx: Ctx): boolean {
+  return ctx.user !== null && ctx.user.canInvite && !canManagePeople(ctx.role);
+}
+
+/** Manager, admin or delegate: adding, changing and removing people (the core narrows a delegate to their invitees). */
+export function requirePeopleCaller(ctx: Ctx): void {
+  if (canManagePeople(ctx.role) || isDelegate(ctx)) return;
+  if (ctx.role === "public") throw authRequired();
+  throw new FemtoError("forbidden", "This operation requires the manager or admin role", {
+    hint: "Ask a manager or admin to do this, or to give you the invite permission.",
+  });
+}
+
 // Key gates: who may create, change or manage keys.
 
 /**

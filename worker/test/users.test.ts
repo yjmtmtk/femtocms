@@ -69,7 +69,7 @@ describe("users", () => {
     // Roles and name together; the ref may be the id.
     expect((await updateUser(admin(), hana.id, { name: "hanako", roles: all("editor") })).user).toMatchObject({ name: "hanako", roles: { "*": "editor" } });
     await expect(updateUser(admin(), "nobody", { roles: all("reader") })).rejects.toMatchObject({ code: "not_found" });
-    await expect(updateUser(admin(), "hanako", {})).rejects.toMatchObject({ code: "bad_request", hint: "Pass name, roles or both." });
+    await expect(updateUser(admin(), "hanako", {})).rejects.toMatchObject({ code: "bad_request", hint: "Pass at least one of name, roles and canInvite." });
   });
 
   it("updateUser on a removed user is not_found, with a hint that users add restores them", async () => {
@@ -187,9 +187,12 @@ describe("users", () => {
     expect(() => getMe(pub())).toThrow(expect.objectContaining({ code: "unauthorized" }));
   });
 
-  it("people operations need a manager or admin", async () => {
+  it("people operations need a manager, an admin or a delegate", async () => {
     await seedUser("u_hana", "hana", "reader");
-    const refused = { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this." };
+    const refused = {
+      code: "forbidden", message: "This operation requires the manager or admin role",
+      hint: "Ask a manager or admin to do this, or to give you the invite permission.",
+    };
     for (const role of ["editor", "contributor", "reader"] as const) {
       const ctx = userCtx(role, "u_x", "x");
       await expect(listUsers(ctx)).rejects.toMatchObject(refused);

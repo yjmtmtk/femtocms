@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import {
-  assertStaff, assertStaffIn, requireChildKeyMaker, requireKeyManager, requireManager, requireOwnKeyCaller, requireUnrestrictedKey,
+  assertStaff, assertStaffIn, requireChildKeyMaker, requireKeyManager, requireOwnKeyCaller, requirePeopleCaller, requireUnrestrictedKey,
 } from "../core/access";
 import { activityParams, listActivity } from "../core/activity";
 import {
@@ -371,31 +371,32 @@ api.get("/me", async (c) => {
   return c.json({ user: getMe(ctx), plan: planOf(ctx.env), caps: { list, batch } });
 });
 
-/** A user body takes name and roles; role and collections (before 0.36.0) are refused with the hint naming the table. */
+/** A user body takes name, roles and canInvite; role and collections (before 0.36.0) are refused with the hint naming the table. */
 const assertUserBody = (body: Record<string, unknown>) =>
-  assertKnownKeys(body, ["name", "roles"], "role" in body || "collections" in body ? ROLES_MOVED_HINT : undefined);
+  assertKnownKeys(body, ["name", "roles", "canInvite"], "role" in body || "collections" in body ? ROLES_MOVED_HINT : undefined);
 
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
-// The role check comes before the body, as on the keys route below: a caller who may not always gets 403.
+// The role check comes before the body, as on the keys route below: a caller who may not always gets 403. A delegate passes it
+// (the core narrows them to their invitees).
 api.post("/users", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   const body = await jsonObject(c);
   assertUserBody(body);
-  const result = await addUser(ctx, { name: body.name, roles: body.roles });
+  const result = await addUser(ctx, { name: body.name, roles: body.roles, canInvite: body.canInvite });
   return c.json(result, result.restored ? 200 : 201);
 });
 api.patch("/users/:user", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   const body = await jsonObject(c);
   assertUserBody(body);
-  return c.json(await updateUser(ctx, c.req.param("user"), { name: body.name, roles: body.roles }));
+  return c.json(await updateUser(ctx, c.req.param("user"), { name: body.name, roles: body.roles, canInvite: body.canInvite }));
 });
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
+  requirePeopleCaller(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
   assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"]);
   assertOptionalBoolean(body.replace, "replace");

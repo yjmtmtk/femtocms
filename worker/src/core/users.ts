@@ -1,11 +1,14 @@
 import { logRows, logSelect, type ActivityRow } from "./activity";
-import { isChildKey, requireManager } from "./access";
+import { isChildKey, isDelegate, requirePeopleCaller } from "./access";
 import type { CallerUser, Ctx } from "./context";
 import { isUniqueViolation } from "./d1";
-import { FemtoError, authRequired, invalid } from "./errors";
+import { FemtoError, assertOptionalBoolean, authRequired, invalid } from "./errors";
 import { newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
-import { OWNER_ID, checkedRoles, inManagerReach, rolesJson, topRole, type RoleTable, type UserRole } from "./roles";
+import {
+  OWNER_ID, canInviteProblem, canManagePeople, checkedRoles, inManagerReach, rolesJson, topRole, widerKeys, type Role, type RoleTable,
+  type UserRole,
+} from "./roles";
 
 /**
  * A user: `roles` is the role table (a role per collection plus "*"), `canInvite` whether they may invite people (a delegate),
@@ -61,13 +64,30 @@ const childHint =
   "Use your own key, not an app's: an admin's own key reaches admins, readers and submitters too (femtocms users and femtocms keys in a terminal, the HTTP API, or MCP with the key in a header). An app connected through an MCP sign-in page holds a child key.";
 
 /**
+ * What a delegate's write repeats in its WHERE: the delegate is still active, still holds canInvite, and still has the table
+ * the request authenticated with (the stored text: rolesJson of the table read), so a delegate narrowed, demoted or removed
+ * meanwhile writes nothing. Binds: delegateBinds.
+ */
+const DELEGATE_SQL = "EXISTS (SELECT 1 FROM users d WHERE d.id = ? AND d.can_invite = 1 AND d.removed_at IS NULL AND d.roles = ?)";
+const delegateBinds = (ctx: Ctx): unknown[] => [ctx.user!.id, rolesJson(ctx.user!.roles)];
+
+/** Whether a delegate caller changed since the request authenticated (DELEGATE_SQL no longer holds): one read, only after a guarded write changed nothing. */
+export async function delegateChanged(ctx: Ctx): Promise<boolean> {
+  if (!isDelegate(ctx)) return false;
+  const row = await ctx.db.prepare(`SELECT ${DELEGATE_SQL} AS ok`).bind(...delegateBinds(ctx)).first<{ ok: number }>();
+  return row?.ok !== 1;
+}
+
+/**
  * The SQL condition (to append to a WHERE, with its binds) that keeps a write to users in the caller's reach (alias `alias`,
  * default `users`). Empty for an admin's root key. A manager (and an admin on a child key) reaches the manager reach: not the
  * owner, and `{ "*": "manager" }` or reader, contributor, editor and visitor entries with at least one contributor or editor
- * (inManagerReach). Anyone else reaches nobody.
+ * (inManagerReach). A delegate reaches the users they invited, while still as they authenticated (DELEGATE_SQL). Anyone else
+ * reaches nobody.
  */
 export function reachSql(ctx: Ctx, alias = "users"): { sql: string; binds: unknown[] } {
   if (ctx.role === "admin" && !cappedAdmin(ctx)) return { sql: "", binds: [] };
+  if (isDelegate(ctx)) return { sql: ` AND ${alias}.invited_by = ? AND ${DELEGATE_SQL}`, binds: [ctx.user!.id, ...delegateBinds(ctx)] };
   if (ctx.role !== "admin" && ctx.role !== "manager") return { sql: " AND 0", binds: [] };
   const a = `${alias}.`;
   return {
@@ -78,10 +98,14 @@ export function reachSql(ctx: Ctx, alias = "users"): { sql: string; binds: unkno
   };
 }
 
+/** A delegate acting on a user they did not invite (or one an admin made independent since). */
+const notTheirs = (target: { name: string }) =>
+  new FemtoError("forbidden", "You manage only the users you invited", { hint: `Ask a manager or admin to change "${target.name}".` });
+
 /**
  * A manager acts only within the manager reach (inManagerReach), never on an admin, the owner, a submitter or a table of
- * readers only; an admin on a child key too (with its own text). No-op for an admin's root key. The other texts speak to a
- * manager: call it only after requireManager.
+ * readers only; an admin on a child key too (with its own text). A delegate acts only on the users they invited. No-op for an
+ * admin's root key. Call it only after requirePeopleCaller (or requireManager).
  */
 export function assertInReach(ctx: Ctx, target: { id: string; name: string; roles: RoleTable; invitedBy: string | null }): void {
   if (cappedAdmin(ctx)) {
@@ -89,6 +113,10 @@ export function assertInReach(ctx: Ctx, target: { id: string; name: string; role
     throw new FemtoError("forbidden", "A child key reaches only managers, editors and contributors", { hint: childHint });
   }
   if (ctx.role === "admin") return;
+  if (!canManagePeople(ctx.role)) {
+    if (isDelegate(ctx) && target.invitedBy === ctx.user!.id) return;
+    throw notTheirs(target);
+  }
   const top = topRole(target.roles);
   if (target.id === OWNER_ID || top === "admin") {
     throw new FemtoError("forbidden", "A manager cannot change an admin", {
@@ -107,8 +135,30 @@ export function assertInReach(ctx: Ctx, target: { id: string; name: string; role
   }
 }
 
-/** A manager gives only tables within the manager reach; an admin on a child key too. No-op for an admin's root key. */
+/** How a refusal names a role: no role in a collection reads as visitor, the table's word for it. */
+const shownRole = (role: Role): string => (role === "public" ? "visitor" : role);
+
+/**
+ * A manager gives only tables within the manager reach; an admin on a child key too. A delegate gives only reader,
+ * contributor, editor and visitor entries with at least one contributor or editor, never wider than their own table
+ * (widerKeys). No-op for an admin's root key.
+ */
 export function assertGrantable(ctx: Ctx, table: RoleTable): void {
+  if (isDelegate(ctx)) {
+    const values = Object.values(table);
+    if (!values.every((v) => v === "reader" || v === "contributor" || v === "editor" || v === "visitor")
+      || !values.some((v) => v === "contributor" || v === "editor")) {
+      throw new FemtoError("forbidden", "You can give only reader, contributor and editor, with at least one contributor or editor", {
+        hint: "Ask a manager or admin for anything else.",
+      });
+    }
+    const wider = widerKeys(table, ctx.user!.roles);
+    if (wider.length === 0) return;
+    const where = wider.map((w) => `${w.key} (${shownRole(w.invitee)}; you are ${shownRole(w.delegate)})`).join(", ");
+    throw new FemtoError("forbidden", "A user you invite gets no more than you have", {
+      hint: `Wider than yours in: ${where}. Give a lower role there, or ask a manager or admin.`,
+    });
+  }
   const reachable = inManagerReach({ id: "", roles: table });
   if (cappedAdmin(ctx)) {
     if (reachable) return;
@@ -119,6 +169,30 @@ export function assertGrantable(ctx: Ctx, table: RoleTable): void {
   const role = top === "admin" || top === "submitter" ? top : "reader";
   throw new FemtoError("forbidden", `A manager cannot give the ${role} role`, {
     hint: "A manager gives the manager role, or tables with at least one contributor or editor entry and otherwise reader or visitor entries. Ask the site's administrator for anything else.",
+  });
+}
+
+/** `canInvite` as given: absent or a boolean; only a manager or admin gives or takes it. */
+function checkedCanInvite(ctx: Ctx, value: unknown): boolean | undefined {
+  assertOptionalBoolean(value, "canInvite");
+  if (value !== undefined && isDelegate(ctx)) throw new FemtoError("forbidden", "Only a manager or admin gives the invite permission");
+  return value;
+}
+
+/** A user who will hold canInvite must be one who works somewhere: not a manager, an admin, a submitter or a table of readers only. */
+function assertCanInviteKind(next: { roles: RoleTable; canInvite: boolean }): void {
+  const problem = next.canInvite ? canInviteProblem(next.roles) : null;
+  if (problem === null) return;
+  throw invalid([{ path: "canInvite", message: problem }], "Invalid user",
+    "Give canInvite to a user who works as a contributor or editor in some collection, or pass canInvite: false with the change (--no-can-invite).");
+}
+
+/** Delegation goes one level: a user a delegate invited never holds canInvite (until an admin makes them independent). */
+async function assertNotInvitee(ctx: Ctx, next: { name: string; canInvite: boolean; invitedBy: string | null }): Promise<void> {
+  if (!next.canInvite || next.invitedBy === null) return;
+  const delegate = (await userNames(ctx, [next.invitedBy])).get(next.invitedBy) ?? next.invitedBy;
+  throw new FemtoError("forbidden", `"${next.name}" was invited by ${delegate}, so they cannot invite others`, {
+    hint: `Delegation goes one level only. An admin can make them independent first: femtocms users update ${cliArg(next.name)} --independent.`,
   });
 }
 
@@ -161,24 +235,33 @@ export async function userNames(ctx: Ctx, ids: Iterable<string | null>): Promise
 export const nameOf = (names: Map<string, string>, id: string | null): string | null =>
   id === null ? null : (names.get(id) ?? null);
 
-/** Newest first, removed users included. Managers see everyone too. */
+/** Newest first, removed users included. Managers see everyone too; a delegate sees only the users they invited. */
 export async function listUsers(ctx: Ctx): Promise<UserInfo[]> {
-  requireManager(ctx);
-  const { results } = await ctx.db.prepare("SELECT * FROM users ORDER BY created_at DESC, rowid DESC").all<UserRow>();
+  requirePeopleCaller(ctx);
+  const stmt = isDelegate(ctx)
+    ? ctx.db.prepare("SELECT * FROM users WHERE invited_by = ? ORDER BY created_at DESC, rowid DESC").bind(ctx.user!.id)
+    : ctx.db.prepare("SELECT * FROM users ORDER BY created_at DESC, rowid DESC");
+  const { results } = await stmt.all<UserRow>();
   return results.map(toInfo);
 }
 
 /**
- * A new name creates the user with the given table. The name of a removed user revives it with the given table
- * (`restored: true`); its old keys stay revoked. The name of an active user is a conflict. A manager gives and reaches only
- * tables within the manager reach (assertGrantable, assertInReach).
+ * A new name creates the user with the given table and canInvite (default false). The name of a removed user revives it with
+ * the given table and canInvite (`restored: true`; invitedBy stays); its old keys stay revoked. The name of an active user is a
+ * conflict. A manager gives and reaches only tables within the manager reach (assertGrantable, assertInReach); a delegate
+ * gives only tables within their own and restores only the users they invited, and a user a delegate adds is invited by them.
+ * A delegate's write repeats that the delegate is unchanged (reachSql, DELEGATE_SQL).
  */
-export async function addUser(ctx: Ctx, input: { name: unknown; roles: unknown }): Promise<{ user: UserInfo; restored: boolean }> {
-  requireManager(ctx);
+export async function addUser(
+  ctx: Ctx, input: { name: unknown; roles: unknown; canInvite?: unknown },
+): Promise<{ user: UserInfo; restored: boolean }> {
+  requirePeopleCaller(ctx);
   const name = checkedName(input?.name);
   const roles = checkedRoles(input?.roles);
+  const canInvite = checkedCanInvite(ctx, input?.canInvite) === true;
   const stored = rolesJson(roles);
   assertGrantable(ctx, roles);
+  assertCanInviteKind({ roles, canInvite });
   const existing = await ctx.db.prepare("SELECT * FROM users WHERE name = ?").bind(name).first<UserRow>();
   if (existing) assertInReach(ctx, toInfo(existing));
   const activeConflict = (u: { name: string }) =>
@@ -187,37 +270,47 @@ export async function addUser(ctx: Ctx, input: { name: unknown; roles: unknown }
     });
 
   if (existing && existing.removed_at === null) throw activeConflict(existing);
+  const added = { roles, ...(canInvite && { canInvite: true }) };
   if (existing) {
+    await assertNotInvitee(ctx, { name: existing.name, canInvite, invitedBy: existing.invited_by });
     const reach = reachSql(ctx);
     const [res] = await ctx.db.batch([
       ctx.db
-        .prepare(`UPDATE users SET removed_at = NULL, roles = ? WHERE id = ? AND removed_at IS NOT NULL${reach.sql}`)
-        .bind(stored, existing.id, ...reach.binds),
-      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: existing.id, label: existing.name, detail: { roles, restored: true } }], {
+        .prepare(`UPDATE users SET removed_at = NULL, roles = ?, can_invite = ? WHERE id = ? AND removed_at IS NOT NULL${reach.sql}`)
+        .bind(stored, canInvite ? 1 : 0, existing.id, ...reach.binds),
+      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: existing.id, label: existing.name, detail: { ...added, restored: true } }], {
         when: "changes() = 1",
       }),
     ]);
     if (res!.meta.changes === 0) {
-      // Revived by a concurrent call, or its table changed out of a manager's reach meanwhile.
+      // A delegate changed meanwhile, or it was revived by a concurrent call, or its table changed out of a manager's reach.
+      if (await delegateChanged(ctx)) throw changedMeanwhile(ctx.user!);
       const now = await findUser(ctx, existing.id);
       if (now && now.removedAt !== null) assertInReach(ctx, now);
       throw activeConflict(existing);
     }
-    return { user: toInfo({ ...existing, roles: stored, removed_at: null }), restored: true };
+    return { user: toInfo({ ...existing, roles: stored, can_invite: canInvite ? 1 : 0, removed_at: null }), restored: true };
   }
 
+  const delegate = isDelegate(ctx);
   const row: UserRow = {
-    id: newId("u"), name, roles: stored, can_invite: 0, invited_by: null, created_at: ctx.now().toISOString(), removed_at: null,
+    id: newId("u"), name, roles: stored, can_invite: canInvite ? 1 : 0, invited_by: delegate ? ctx.user!.id : null,
+    created_at: ctx.now().toISOString(), removed_at: null,
   };
+  let inserted: number;
   try {
-    await ctx.db.batch([
-      ctx.db.prepare("INSERT INTO users (id, name, roles, created_at) VALUES (?, ?, ?, ?)").bind(row.id, row.name, row.roles, row.created_at),
-      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: row.id, label: row.name, detail: { roles } }]),
+    const [res] = await ctx.db.batch([
+      ctx.db
+        .prepare(`INSERT INTO users (id, name, roles, can_invite, invited_by, created_at) SELECT ?, ?, ?, ?, ?, ? WHERE ${delegate ? DELEGATE_SQL : "1"}`)
+        .bind(row.id, row.name, row.roles, row.can_invite, row.invited_by, row.created_at, ...(delegate ? delegateBinds(ctx) : [])),
+      ...logRows(ctx, [{ action: "user.add", targetType: "user", targetId: row.id, label: row.name, detail: added }], { when: "changes() = 1" }),
     ]);
+    inserted = res!.meta.changes;
   } catch (e) {
     if (isUniqueViolation(e)) throw activeConflict(row); // added by a concurrent call
     throw e;
   }
+  if (inserted === 0) throw changedMeanwhile(ctx.user!); // only a delegate's insert is guarded
   return { user: toInfo(row), restored: false };
 }
 
@@ -233,21 +326,24 @@ const keysFirst = (user: { name: string }) =>
 const isSubmitter = (roles: RoleTable) => topRole(roles) === "submitter";
 
 /**
- * Rename and / or replace the role table of an active user (`roles` replaces the whole table, never merges). The owner's
- * table stays `{"*":"admin"}`; renaming it is fine. A manager gives and reaches only tables within the manager reach,
- * renaming included. A table changes to or from a submitter table only while the user has no active key: a submitter's key is
+ * Rename, replace the role table (`roles` replaces the whole table, never merges) and / or give or take canInvite of an active
+ * user. The owner's table stays `{"*":"admin"}`; renaming it is fine. A manager gives and reaches only tables within the
+ * manager reach, renaming included; a delegate only their invitees, within their own table, and never canInvite. canInvite
+ * fits only a user who works somewhere and was not invited by a delegate, judged on the result (so a change to a manager table
+ * must clear it in the same request). A table changes to or from a submitter table only while the user has no active key: a submitter's key is
  * public and carries limits, so no key may silently become one or stop being one (a submitter's collections may change with
  * keys). The write repeats these guards in its WHERE (the table is still the text read), so a concurrent change cannot slip
  * past them.
  */
 export async function updateUser(
-  ctx: Ctx, ref: string, input: { name?: unknown; roles?: unknown },
+  ctx: Ctx, ref: string, input: { name?: unknown; roles?: unknown; canInvite?: unknown },
 ): Promise<{ user: UserInfo; widerInvitees?: string[] }> {
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   const name = input?.name === undefined ? undefined : checkedName(input.name);
   const roles = input?.roles === undefined ? undefined : checkedRoles(input.roles);
-  if (name === undefined && roles === undefined) {
-    throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass name, roles or both." });
+  const canInvite = checkedCanInvite(ctx, input?.canInvite);
+  if (name === undefined && roles === undefined && canInvite === undefined) {
+    throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass at least one of name, roles and canInvite." });
   }
   if (roles !== undefined) assertGrantable(ctx, roles);
   const row = await requireUserRow(ctx, ref);
@@ -259,7 +355,9 @@ export async function updateUser(
       hint: "The owner is always an admin. Add another user for a different role.",
     });
   }
-  const next: UserInfo = { ...user, name: name ?? user.name, roles: roles ?? user.roles };
+  const next: UserInfo = { ...user, name: name ?? user.name, roles: roles ?? user.roles, canInvite: canInvite ?? user.canInvite };
+  assertCanInviteKind(next);
+  await assertNotInvitee(ctx, next);
   const nextRoles = rolesJson(next.roles);
   const submitterChange = isSubmitter(user.roles) !== isSubmitter(next.roles);
   if (submitterChange && (await activeKeyCount(ctx, user.id)) > 0) throw keysFirst(user);
@@ -267,17 +365,18 @@ export async function updateUser(
   const detail: Record<string, unknown> = {};
   if (next.name !== user.name) detail.name = { from: user.name, to: next.name };
   if (nextRoles !== rolesJson(user.roles)) detail.roles = { from: user.roles, to: next.roles };
+  if (next.canInvite !== user.canInvite) detail.canInvite = { from: user.canInvite, to: next.canInvite };
   const logged: ActivityRow[] = Object.keys(detail).length > 0 ? [{ action: "user.update", targetType: "user", targetId: user.id, label: next.name, detail }] : [];
-  // The guards the checks above relied on, repeated: the table is still the one read, and no key appeared for a change to or
-  // from submitter.
-  const guards = " AND roles = ?" + (submitterChange ? " AND NOT EXISTS (SELECT 1 FROM keys WHERE user_id = users.id AND revoked_at IS NULL)" : "");
+  // The guards the checks above relied on, repeated: the table and canInvite are still the ones read, and no key appeared for
+  // a change to or from submitter.
+  const guards = " AND roles = ? AND can_invite = ?" + (submitterChange ? " AND NOT EXISTS (SELECT 1 FROM keys WHERE user_id = users.id AND revoked_at IS NULL)" : "");
   const reach = reachSql(ctx);
   let changes: number;
   try {
     const [res] = await ctx.db.batch([
       ctx.db
-        .prepare(`UPDATE users SET name = ?, roles = ? WHERE id = ?${guards}${reach.sql}`)
-        .bind(next.name, nextRoles, user.id, row.roles, ...reach.binds),
+        .prepare(`UPDATE users SET name = ?, roles = ?, can_invite = ? WHERE id = ?${guards}${reach.sql}`)
+        .bind(next.name, nextRoles, next.canInvite ? 1 : 0, user.id, row.roles, row.can_invite, ...reach.binds),
       ...logRows(ctx, logged, { when: "changes() = 1" }),
     ]);
     changes = res!.meta.changes;
@@ -286,7 +385,8 @@ export async function updateUser(
     throw e;
   }
   if (changes === 0) {
-    // Its table changed (out of a manager's reach, maybe back) or a key appeared meanwhile.
+    // A delegate changed, or its table or canInvite changed (out of a manager's reach, maybe back), or a key appeared meanwhile.
+    if (await delegateChanged(ctx)) throw changedMeanwhile(ctx.user!);
     const now = (await findUser(ctx, user.id))!;
     if (now.removedAt !== null) throw removedUser(now);
     assertInReach(ctx, now);
@@ -298,10 +398,10 @@ export async function updateUser(
 
 /**
  * Sets removed_at and revokes every key of the user in one batch. Records and history keep the user. Idempotent.
- * A manager removes only users within the manager reach (themselves included).
+ * A manager removes only users within the manager reach (themselves included); a delegate only the users they invited.
  */
 export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   const user = toInfo(await requireUserRow(ctx, ref));
   assertInReach(ctx, user);
   if (user.id === OWNER_ID) {
@@ -328,6 +428,7 @@ export async function removeUser(ctx: Ctx, ref: string): Promise<UserInfo> {
   const after = (await findUser(ctx, user.id))!;
   // Unchanged and still active: its table changed out of a manager's reach meanwhile (and maybe back).
   if (res!.meta.changes === 0 && after.removedAt === null) {
+    if (await delegateChanged(ctx)) throw changedMeanwhile(ctx.user!);
     assertInReach(ctx, after);
     throw changedMeanwhile(after);
   }

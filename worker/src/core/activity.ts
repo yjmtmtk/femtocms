@@ -268,8 +268,10 @@ export async function listActivity(
   /** A read by branches (a table without "*"): their union finds the page's ids. */
   let union: string[] | null = null;
   if (canManagePeople(ctx.role)) {
-    // A manager's reach (an admin's child key's too) binds nothing, so it can sit beside the numbered parameters.
-    const reach = reachSql(ctx, "u").sql;
+    // A manager's reach (an admin's child key's too), its binds as numbered parameters (repeated uses share them).
+    const fragment = reachSql(ctx, "u");
+    let next = 0;
+    const reach = fragment.sql.replace(/\?/g, () => param(fragment.binds[next++]));
     if (reach !== "") {
       const callerInReach = `EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id${reach})`;
       keyId = `CASE WHEN ${callerInReach} THEN a.key_id END`;

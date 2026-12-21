@@ -94,7 +94,7 @@ export function checkBufferedSize(bytes: number): void {
 }
 
 export const mediaNotFound = (id: string) =>
-  new FemtoError("not_found", `Media "${id}" not found`, { hint: "Call list_media to see the existing media." });
+  new FemtoError("not_found", `Media "${id}" not found`, { hint: "See the existing media with media list, or list_media over MCP." });
 
 /** The message for a `private` that is neither `false` nor a collection name. */
 export const PRIVATE_SHAPE = "private is false (a public file) or the name of the collection the file belongs to";

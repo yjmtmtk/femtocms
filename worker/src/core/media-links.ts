@@ -85,7 +85,7 @@ export async function createMediaLink(ctx: Ctx, id: string, expires?: unknown): 
   if (!row) throw mediaNotFound(id);
   if (row.collection === null) {
     throw new FemtoError("bad_request", `Media "${id}" is public: its url never ends`, {
-      hint: "Use its url as it is (list_media); links that end are for private files.",
+      hint: "Use its url as it is (see media list, or list_media over MCP); links that end are for private files.",
     });
   }
   const seconds = expires === undefined ? MEDIA_LINK_DEFAULT_SECONDS : linkSeconds(expires);

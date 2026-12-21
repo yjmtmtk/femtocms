@@ -225,7 +225,7 @@ describe("removing a field deletes its values", () => {
       code: "payload_too_large",
       message: "The update did not finish in one database batch, so nothing was changed",
       hint: "The collection has too many entries and revisions to change in one go. Remove step by step instead: clear the field a " +
-        'few entries at a time (save_entries, CLI entries batch, with {"<field>": null}; for a field inside a list, write the list ' +
+        'few entries at a time (entries batch, or save_entries over MCP, with {"<field>": null}; for a field inside a list, write the list ' +
         "without it), then remove it: a field without values needs no allowRemove.",
     });
     expect(logged).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: "D1_ERROR: exceeded the time limit" }));
@@ -252,6 +252,13 @@ describe("removing a field deletes its values", () => {
       .rejects.toMatchObject({
         code: "payload_too_large",
         hint: expect.stringMatching(/^The collection has too many entries and revisions to change in one go\. Rename step by step instead: [\s\S]* Remove step by step instead: /),
+      });
+    await expect(updateCollection(ctx, "posts", { fields: [{ ...title, name: "headline", renamedFrom: "title" }], allowRemove: ["body"] }))
+      .rejects.toMatchObject({
+        hint: expect.stringContaining(
+          "add the new field next to the old one (collections update, or update_collection over MCP), copy each entry's value into it with " +
+          "entries update (update_entry over MCP), then remove the old field with collections update and allowRemove.",
+        ),
       });
     logged.mockRestore();
   });

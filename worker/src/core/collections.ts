@@ -201,8 +201,8 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
   if (existing) {
     throw new FemtoError("conflict", `Collection "${def.name}" already exists`, {
       hint: existing.deleted_at
-        ? "It is in the trash. Call restore_from_trash to bring it back, or use a different name. Emptying the trash also frees the name, but it deletes everything in the trash (a manager or admin)."
-        : "Use a different name, or change the existing collection with update_collection.",
+        ? "It is in the trash. Bring it back with trash restore <id> (restore_from_trash over MCP), or use a different name. Emptying the trash also frees the name, but it deletes everything in the trash (a manager or admin)."
+        : "Use a different name, or change the existing collection with collections update <name> (update_collection over MCP).",
     });
   }
   const now = ctx.now().toISOString();
@@ -434,11 +434,11 @@ const updateTooLarge = (what: { renames: boolean; removals: boolean }): FemtoErr
     hint: [
       "The collection has too many entries and revisions to change in one go.",
       ...(what.renames
-        ? ["Rename step by step instead: add the new field next to the old one (update_collection), copy each entry's value into " +
-          "it with update_entry, then remove the old field with update_collection and allowRemove."]
+        ? ["Rename step by step instead: add the new field next to the old one (collections update, or update_collection over MCP), copy each entry's value into " +
+          "it with entries update (update_entry over MCP), then remove the old field with collections update and allowRemove."]
         : []),
       ...(what.removals
-        ? ['Remove step by step instead: clear the field a few entries at a time (save_entries, CLI entries batch, with {"<field>": ' +
+        ? ['Remove step by step instead: clear the field a few entries at a time (entries batch, or save_entries over MCP, with {"<field>": ' +
           "null}; for a field inside a list, write the list without it), then remove it: a field without values needs no allowRemove."]
         : []),
     ].join(" "),

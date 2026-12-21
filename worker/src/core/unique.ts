@@ -68,7 +68,7 @@ export function uniqueIssues(c: Collection, data: Record<string, unknown>, resul
   const inTrash = holders.some((h) => h.endsWith("in the trash"));
   return new FemtoError("validation_failed", "Invalid input", {
     issues,
-    hint: `${holders.join("; ")}. Use another value${inTrash ? ", or restore that entry (restore_from_trash) and change it. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash" : ""}.`,
+    hint: `${holders.join("; ")}. Use another value${inTrash ? ", or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change it. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash" : ""}.`,
   });
 }
 

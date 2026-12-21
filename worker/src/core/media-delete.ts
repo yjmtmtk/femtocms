@@ -194,7 +194,7 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
   const found = new Set(rows.map((r) => r.id).filter((id) => !hidden.has(id)));
   const missing = unique.filter((id) => !found.has(id));
   if (missing.length) {
-    throw new FemtoError("not_found", `Media not found: ${missing.join(", ")}`, { hint: "Call list_media or list_trash to see the media; nothing was deleted." });
+    throw new FemtoError("not_found", `Media not found: ${missing.join(", ")}`, { hint: "See the media with media list or trash list, or list_media or list_trash over MCP; nothing was deleted." });
   }
   const others = await notOwn(ctx, unique);
   if (others.length) {
@@ -452,7 +452,7 @@ async function moveMedia(
   const missing = unique.filter((id) => !found.has(id));
   if (missing.length) {
     throw new FemtoError("not_found", `Media not found (or already in the trash): ${missing.join(", ")}`, {
-      hint: "Call list_media to see the existing media; nothing was moved.",
+      hint: "See the existing media with media list, or list_media over MCP; nothing was moved.",
     });
   }
   if (force) throw changedWhileSaving();

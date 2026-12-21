@@ -57,7 +57,7 @@ export function assertCanPublish(ctx: Ctx, collection: string): void {
   if (canPublish(role)) return;
   throw deny(
     "Publishing or unpublishing requires the editor, manager or admin role",
-    inHint(ctx, collection, role, "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it."),
+    inHint(ctx, collection, role, "A contributor cannot publish. Request a review with entries request-review <collection> <id> (request_review over MCP) and ask an editor, manager or admin to publish it."),
   );
 }
 

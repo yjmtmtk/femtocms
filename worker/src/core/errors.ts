@@ -81,11 +81,11 @@ export const authRequired = (): FemtoError =>
 
 export const entryNotFound = (collection: string, idOrSlug: string) =>
   new FemtoError("not_found", `Entry "${idOrSlug}" not found in collection "${collection}"`, {
-    hint: "Call list_entries to see the existing entries.",
+    hint: "See the existing entries with entries list <collection>, or list_entries over MCP.",
   });
 
 export const collectionNotFound = (name: string) =>
-  new FemtoError("not_found", `Collection "${name}" not found`, { hint: "Call list_collections to see the existing collections." });
+  new FemtoError("not_found", `Collection "${name}" not found`, { hint: "See the existing collections with collections list, or list_collections over MCP." });
 
 /** The database is busy. `retrySafe` says whether the request changed nothing, so sending it again is safe. */
 export const unavailable = (retrySafe: boolean) =>

@@ -112,7 +112,7 @@ describe("Entries", () => {
     await trashEntry(admin(), "news", e.id);
     await expect(createEntry(admin(), "news", { data: { title: "b" }, slug: "a" })).rejects.toMatchObject({
       code: "conflict",
-      hint: "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. " +
+      hint: "That slug is held by an entry in the trash. Use a different slug, or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change its slug. " +
         "Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.",
     });
   });

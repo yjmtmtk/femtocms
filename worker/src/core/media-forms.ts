@@ -31,7 +31,7 @@ export async function resolveUploadField(ctx: Ctx, value: string): Promise<Uploa
   const field = row.fields.find((f) => f.name === name);
   if (!field) {
     throw new FemtoError("bad_request", `There is no field "${name}" in ${collection}`, {
-      hint: `Call get_collection ${collection} to see its fields. for names a top-level field.`,
+      hint: `See its fields with collections get ${collection}, or get_collection over MCP. \`for\` names a top-level field.`,
     });
   }
   if (field.type !== "file" && field.type !== "image") {

@@ -1244,7 +1244,7 @@
   },
   {
     "name": "update_user",
-    "description": "Rename a user you invited and/or replace their roles (the whole table), at or below your own role in each collection. You never give manager, admin or submitter, or canInvite (a manager or admin gives it); invitedBy: null makes an invitee independent (an admin's own key only).",
+    "description": "Rename a user you invited and/or replace their roles (the whole table), at or below your own role in each collection. You never give manager, admin or submitter, or canInvite (a manager or admin gives it).",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

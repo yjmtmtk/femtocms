@@ -916,6 +916,8 @@ describe("roles", () => {
       expect(tools.map((t) => t.name)).not.toContain("empty_trash");
       expect(tool("invite_user").description).toContain("at or below your own role in each collection");
       expect(tool("list_users").description).toContain("the users you invited");
+      // invitedBy: null is an admin's own key's; the delegate's update_user does not offer it in its text.
+      expect(tool("update_user").description).not.toContain("invitedBy");
       expect(client.getInstructions()).toContain(
         "- invite people into the collections you work in, at or below your own role there, and change or remove only the people you invited (invite_user, update_user, remove_user; list_users shows them)",
       );

@@ -797,7 +797,7 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
 
   registerWrite(server, ctx, "update_user", {
     description: mine
-      ? "Rename a user you invited and/or replace their roles (the whole table), at or below your own role in each collection. You never give manager, admin or submitter, or canInvite (a manager or admin gives it); invitedBy: null makes an invitee independent (an admin's own key only)."
+      ? "Rename a user you invited and/or replace their roles (the whole table), at or below your own role in each collection. You never give manager, admin or submitter, or canInvite (a manager or admin gives it)."
       : `Rename a user, replace their roles (the whole table), and give or take away canInvite (the invite permission: the user invites people into their own collections, at or below their own role there). ${CHILD_REACH} changes only managers and users with a contributor or editor entry, and gives only those; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does). invitedBy: null makes an invitee independent (an admin's own key only): afterwards they may be given canInvite. When a change narrows a user who invited others, the answer's widerInvitees names the invitees who now have more than they do.`,
     inputSchema: {
       user: userRef,

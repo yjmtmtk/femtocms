@@ -63,7 +63,7 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(info).toEqual({
       id: expect.stringMatching(/^k_[0-9a-z]{12}$/), user: { id: user.id, name: "hana" }, prefix: key.slice(0, 16),
       createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null, parentKeyId: null, clientId: null,
-      expiresAt: null, expired: false, limits: null, usage: null, where: null, refusedAt: null, invitation: null,
+      expiresAt: null, expired: false, limits: null, usage: null, where: null, refusedAt: null, invitation: null, roles: null,
     });
     const row = await dbKey(info.id);
     expect(row).toMatchObject({ user_id: user.id, hash: await hashKey(key), prefix: key.slice(0, 16) });
@@ -254,7 +254,7 @@ describe("keys for managers", () => {
   };
   const READER_TARGET = {
     code: "forbidden", message: "A manager cannot change a reader",
-    hint: "A reader is a service account (such as a website's server) that the site's administrator sets up. Ask the site's administrator.",
+    hint: "A table of readers only (a person who reads, such as an auditor, or a service such as a website's server) is invited and looked after only by an admin. Ask the site's administrator.",
   };
   const keyCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
 
@@ -567,8 +567,13 @@ describe("authMiddleware", () => {
   it("contexts carry no user for public callers and internal contexts", () => {
     expect(createCtx(env, ORIGIN, "admin").user).toBeNull();
     expect(createCtx(env, ORIGIN, "public", { id: "u_x", name: "x" }).user).toBeNull();
-    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", roles: { "*": "reader" }, canInvite: false });
-    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", roles: { news: "editor" }, canInvite: false });
+    const none = { keyRoles: null, hidden: [], restricted: [], canInvite: false };
+    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", roles: { "*": "reader" }, storedRoles: { "*": "reader" }, ...none });
+    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", roles: { news: "editor" }, storedRoles: { news: "editor" }, ...none });
+    // Without a table, the role stands for "*", stored and effective alike.
+    expect(createCtx(env, ORIGIN, "editor", { id: "u_x", name: "x" }).user).toEqual({
+      id: "u_x", name: "x", role: "editor", roles: { "*": "editor" }, storedRoles: { "*": "editor" }, ...none,
+    });
     expect(userCtx({ "*": "reader", news: "editor" }, "u_x", "x").user).toMatchObject({ role: "editor", roles: { "*": "reader", news: "editor" } });
   });
   it("a key's caller carries the user's role table, and the key's root id and limits", async () => {
@@ -583,7 +588,12 @@ describe("authMiddleware", () => {
       return callerFromKeyRow(row, new Date(NOW));
     };
     expect(await callerOf(parent.key)).toEqual({
-      role: "editor", user: { id: "u_ann", name: "ann", roles: { news: "editor", docs: "editor" }, canInvite: false }, keyId: parent.info.id, rootKeyId: parent.info.id,
+      role: "editor",
+      user: {
+        id: "u_ann", name: "ann", roles: { news: "editor", docs: "editor" }, storedRoles: { news: "editor", docs: "editor" }, keyRoles: null,
+        hidden: [], restricted: [], canInvite: false,
+      },
+      keyId: parent.info.id, rootKeyId: parent.info.id,
       limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, ownWhere: null, refusedAt: null,
     });
     expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }], where: null, ownWhere: null });
@@ -791,7 +801,7 @@ describe("key expiry", () => {
     expect(await callerAt("2026-12-10T23:59:59.999Z")).toMatchObject({ keyId: k.info.id });
     for (const at of ["2026-12-11T00:00:00.000Z", "2026-12-12T00:00:00.000Z"]) {
       await expect(callerAt(at)).rejects.toMatchObject({
-        code: "key_expired", status: 401, message: "This API key has expired", hint: "Ask a manager or admin for a new key.",
+        code: "key_expired", status: 401, message: "This API key has expired", hint: "Ask whoever invited you or gave you this key for a new invitation: the delegate who invited you, a manager or an admin.",
       });
     }
   });

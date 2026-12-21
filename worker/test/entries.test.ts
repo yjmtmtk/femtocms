@@ -333,8 +333,8 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
     } }).then(() => null, (x) => x);
     expect(err).toMatchObject({ code: "validation_failed" });
     expect((err as { issues: { path: string; message: string }[] }).issues.map((i) => [i.path, i.message])).toEqual([
-      ["data.photos[1]", "media not found (missing, in the trash, or private to another collection)"],
-      ["data.photos[2]", "media not found (missing, in the trash, or private to another collection)"],
+      ["data.photos[1]", "media not found (missing, in the trash, private to another collection, or a file you may not open)"],
+      ["data.photos[2]", "media not found (missing, in the trash, private to another collection, or a file you may not open)"],
       ["data.related[1]", "referenced entry not found (missing or in trash)"],
       ["data.related[2]", 'referenced entry belongs to "albums"'],
       ["data.related[3]", "referenced entry not found (missing or in trash)"],
@@ -377,17 +377,17 @@ describe("contributors and editors", () => {
       .rejects.toMatchObject({ code: "forbidden" });
   });
 
-  it("a contributor edits its own draft but not another user's draft or a draft that is nobody's", async () => {
+  it("a contributor edits its own draft but does not find another user's draft or a draft that is nobody's", async () => {
     const own = await createEntry(hanako(), "news", { data: { title: "a" } });
     expect((await updateEntry(hanako(), "news", own.id, { data: { title: "b" } })).data).toEqual({ title: "b" });
     const other = await createEntry(taro(), "news", { data: { title: "t" } });
     await expect(updateEntry(hanako(), "news", other.id, { data: { title: "x" } }))
-      .rejects.toMatchObject({ code: "forbidden", message: "A contributor can only edit drafts they created" });
+      .rejects.toMatchObject({ code: "not_found", message: `Entry "${other.id}" not found in collection "news"` });
     await insertLegacyDraft("e_legacy000001");
     await expect(updateEntry(hanako(), "news", "e_legacy000001", { data: { title: "x" } }))
-      .rejects.toMatchObject({ code: "forbidden" });
-    // Rejected before validation: an invalid patch still answers forbidden.
-    await expect(updateEntry(hanako(), "news", other.id, { data: { nope: 1 } })).rejects.toMatchObject({ code: "forbidden" });
+      .rejects.toMatchObject({ code: "not_found" });
+    // Before validation: an invalid patch still answers not_found.
+    await expect(updateEntry(hanako(), "news", other.id, { data: { nope: 1 } })).rejects.toMatchObject({ code: "not_found" });
     // An editor can edit a draft that is nobody's.
     expect((await updateEntry(taro(), "news", "e_legacy000001", { data: { title: "y" } })).data).toEqual({ title: "y" });
   });
@@ -409,6 +409,12 @@ describe("contributors and editors", () => {
     await expect(putSingle(hanako(), "site", { data: { catch: "d" } }))
       .rejects.toMatchObject({ code: "forbidden", hint: PUBLISHED_HINT });
     expect((await getSingle(admin(), "site")).data).toEqual({ catch: "b" });
+  });
+
+  it("putSingle by a contributor on another user's draft single is refused by the edit rule", async () => {
+    await putSingle(taro(), "site", { data: { catch: "a" } });
+    await expect(putSingle(hanako(), "site", { data: { catch: "b" } }))
+      .rejects.toMatchObject({ code: "forbidden", message: "A contributor can only edit drafts they created" });
   });
 
   it("putSingle by a contributor cannot create a published single", async () => {
@@ -450,14 +456,14 @@ describe("contributors and editors", () => {
 
     await updateUser(owner, "hana", { name: "Hanako" });
     const renamed = await viaKey(first.key);
-    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor", roles: { "*": "contributor" }, canInvite: false });
+    expect(renamed.user).toMatchObject({ id: user.id, name: "Hanako", role: "contributor", roles: { "*": "contributor" }, canInvite: false });
     const saved = await updateEntry(renamed, "news", draft.id, { data: { title: "c" } });
     const shown = await presentEntry(owner, await getCollection(owner, "news"), saved, {});
     expect(shown).toMatchObject({ createdBy: "Hanako", updatedBy: "Hanako", data: { title: "c" } });
 
-    // Someone else's key is still refused.
+    // Someone else's key does not find it.
     await expect(updateEntry(userCtx("contributor", "u_other", "Hana"), "news", draft.id, { data: { title: "x" } }))
-      .rejects.toMatchObject({ code: "forbidden" });
+      .rejects.toMatchObject({ code: "not_found" });
   });
 });
 
@@ -500,9 +506,9 @@ describe("review requests", () => {
     expect((await unpublishEntry(taro(), "news", e.id)).reviewRequested).toBe(false);
   });
 
-  it("a contributor cannot request review on another user's draft; an editor can; admin can", async () => {
+  it("a contributor does not find another user's draft to request review on; an editor can; admin can", async () => {
     const e = await createEntry(taro(), "news", { data: { title: "a" } });
-    await expect(requestReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(requestReview(hanako(), "news", e.id)).rejects.toMatchObject({ code: "not_found" });
     expect(await stamp(e.id)).toBeNull();
     const own = await createEntry(hanako(), "news", { data: { title: "b" } });
     expect((await requestReview(taro(), "news", own.id)).reviewRequested).toBe(true);
@@ -1108,6 +1114,19 @@ describe("publishing with references the public cannot see", () => {
     const s = await createEntry(admin(), "secrets", { data: { n: "x" }, status: "published" });
     const n = await createEntry(admin(), "notes", { data: { about: s.id }, status: "published" });
     expect((await entryOut(admin(), "notes", n)).warnings).toEqual([notPublic("data.about", s.id, "in a collection that is not public")]);
+  });
+
+  it("a collection that is not public never warns: no public page shows its entries; a public one keeps the warning", async () => {
+    await createCollection(admin(), { name: "inside", public: false, fields: [{ name: "about", type: "reference", collection: "facets" }] });
+    const p = await createEntry(admin(), "inside", { data: { about: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "inside", p)).warnings).toBeUndefined();
+    const u = await updateEntry(admin(), "inside", p.id, { data: { about: facet.id } });
+    expect((await entryOut(admin(), "inside", u)).warnings).toBeUndefined();
+    const d = await createEntry(admin(), "inside", { data: { about: facet.id } });
+    expect((await entryOut(admin(), "inside", await publishEntry(admin(), "inside", d.id))).warnings).toBeUndefined();
+    // The same reference from a public collection still warns.
+    const q = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "products", q)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
   });
 
   it("putSingle of a published single warns", async () => {

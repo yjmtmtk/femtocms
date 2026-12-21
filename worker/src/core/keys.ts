@@ -10,9 +10,9 @@ import {
 } from "./key-format";
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { expiredAt, whereOf } from "./key-auth";
-import { OWNER_ID, canManagePeople, topRole, type RoleTable } from "./roles";
+import { OWNER_ID, canManagePeople, checkedKeyRoles, expandTable, rolesJson, topRole, widerKeys, type RoleTable } from "./roles";
 import {
-  assertInReach, assertReinvitable, changedMeanwhile, delegateChanged, findUser, notTheirs, reachSql, staffSql, submitterSql, userNotFound,
+  assertInReach, assertReinvitable, changedMeanwhile, delegateChanged, findUser, notTheirs, reachSql, staffSql, submitterSql, userNotFound, widerList,
   type UserInfo,
 } from "./users";
 import { allows, parseWhere, within, type WhereRule } from "./where";
@@ -51,13 +51,15 @@ export interface KeyInfo {
    * pending: it cannot authenticate, and `prefix` is the ticket's), `{ until: null, used: true }` once it was exchanged.
    */
   invitation: { until: string | null; used: boolean } | null;
+  /** The key's own role table (a child key made with roles: every request meets it with the user's table), or null for none. */
+  roles: RoleTable | null;
 }
 
 interface KeyRow {
   id: string; user_id: string; user_name: string; user_roles: string; user_invited_by: string | null; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
   parent_key_id: string | null; client_id: string | null; expires_at: string | null; limits: string | null; counts: string;
-  where_rule: string | null; refused_at: string | null; ticketed: number; ticket_until: string | null;
+  where_rule: string | null; refused_at: string | null; ticketed: number; ticket_until: string | null; roles: string | null;
 }
 
 // `counts` holds the counter rows of the key's root key (its own id, or its parent's), so a list reads them in the same query.
@@ -65,7 +67,7 @@ const SELECT =
   "SELECT k.id, k.user_id, u.name AS user_name, u.roles AS user_roles, u.invited_by AS user_invited_by, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id, " +
   "k.expires_at, k.limits, (SELECT json_group_array(json_object('per', c.per, 'start', c.window_start, 'count', c.count)) FROM key_counts c " +
   "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts, " +
-  "k.where_rule, k.refused_at, k.ticket_hash IS NOT NULL AS ticketed, k.ticket_until " +
+  "k.where_rule, k.refused_at, k.ticket_hash IS NOT NULL AS ticketed, k.ticket_until, k.roles " +
   "FROM keys k JOIN users u ON u.id = k.user_id";
 
 const toInfo = (r: KeyRow, now: Date): KeyInfo => {
@@ -84,6 +86,7 @@ const toInfo = (r: KeyRow, now: Date): KeyInfo => {
     })),
     where: whereOf(r.where_rule), refusedAt: r.refused_at,
     invitation: r.ticketed === 0 ? null : { until: r.ticket_until, used: r.ticket_until === null },
+    roles: r.roles === null ? null : (JSON.parse(r.roles) as RoleTable),
   };
 };
 
@@ -183,17 +186,11 @@ export function checkedKeyLabel(label: unknown): string | null {
   return checked.label;
 }
 
-/** What an invitation can be made for: a person who can use MCP (a table whose strongest role is staff). A reader or a submitter has no handover message. */
+/** What an invitation can be made for: anyone but a submitter, who gets a key (a reader's note has no MCP line). */
 export function assertInvitable(name: string, roles: RoleTable): void {
-  const role = topRole(roles);
-  if (role === "reader") {
-    throw new FemtoError("bad_request", `${name} is a reader, and readers cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and read through the HTTP API.",
-    });
-  }
-  if (role === "submitter") {
+  if (topRole(roles) === "submitter") {
     throw new FemtoError("bad_request", `${name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and write through the HTTP API.",
+      hint: `A submitter gets a key, not an invitation: femtocms keys create ${cliArg(name)} makes one for the form's server.`,
     });
   }
 }
@@ -220,7 +217,7 @@ interface KeyOptions { replace?: boolean; label?: unknown; expiresAt?: unknown; 
  * does not allow this request is refused (it would revoke the key the request is made with).
  * With `invitation: true` it makes a pending row instead: the answer holds a one-time ticket (`fcmsi_…`, valid `INVITATION_DAYS`
  * days or until the key's own expiry when that is sooner) and no key. The ticket never authenticates; it is exchanged once
- * for a key of the same row. The owner, a reader and a submitter cannot be invited (refused before anything is written).
+ * for a key of the same row. The owner and a submitter cannot be invited (refused before anything is written).
  */
 export async function createKey(
   ctx: Ctx, userRef: string, opts: KeyOptions & { invitation: true },
@@ -340,7 +337,7 @@ export async function createKey(
   const info: KeyInfo = {
     id, user: { id: user.id, name: user.name }, prefix, label, createdAt, lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null,
     expiresAt, expired: false, limits: limits && limits.map(formatLimit), usage: limits && limits.map((l) => ({ limit: formatLimit(l), count: 0 })),
-    where, refusedAt: null, invitation: invitation ? { until: ticketUntil, used: false } : null,
+    where, refusedAt: null, invitation: invitation ? { until: ticketUntil, used: false } : null, roles: null,
   };
   return invitation ? { invitation: secret, info } : { key: secret, info };
 }
@@ -636,12 +633,14 @@ export async function rotateKey(
  * A child key of the calling root key, for an app or a script the caller runs (the answer holds its key once). It belongs to the
  * same user and is tied to the parent (`parent_key_id`, no OAuth client): it shares the parent's write limits (counted at the
  * root), ends no later than the parent (left out, the parent's expiry is copied), and is held to the parent's live where rule and,
- * when it has one, its own, which must lie within the parent's. `label` is required (it names the app in the activity log). Every
+ * when it has one, its own, which must lie within the parent's. `roles` (left out or null: none) is a table of its own, of reader,
+ * contributor, editor and visitor, never wider than the caller's (expanded over the restricted collections); every request meets
+ * it with the user's table, so a later narrowing of the user narrows the child too. `label` is required (it names the app in the activity log). Every
  * check comes before anything is written; the INSERT is guarded by the parent still being an open root key of a user who is not
  * a reader or submitter. Own-key operations skip requireManager and requireUnrestrictedKey: a child cannot widen anything.
  */
 export async function createChildKey(
-  ctx: Ctx, body: { label?: unknown; expiresAt?: unknown; where?: unknown; limits?: unknown },
+  ctx: Ctx, body: { label?: unknown; expiresAt?: unknown; where?: unknown; limits?: unknown; roles?: unknown },
 ): Promise<{ key: string; info: KeyInfo }> {
   requireChildKeyMaker(ctx);
   if (body.limits !== undefined) {
@@ -663,6 +662,7 @@ export async function createChildKey(
   // Left out or null: no own rule (the parent's still applies); given: no wider than the parent's.
   const where = body.where === undefined ? null : parseWhere(body.where);
   if (where !== null) assertWithinCaller(ctx, where);
+  const roles = childRoles(ctx, body.roles);
 
   const parentHash = ctx.key.hash;
   if (!parentHash) throw authRequired();
@@ -673,24 +673,42 @@ export async function createChildKey(
   const [inserted] = await ctx.db.batch([
     ctx.db
       .prepare(
-        "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, parent_key_id, client_id, expires_at, limits, where_rule) " +
-          "SELECT ?, u.id, ?, ?, ?, ?, k.id, NULL, COALESCE(?, k.expires_at), k.limits, ? FROM keys k JOIN users u ON u.id = k.user_id " +
+        "INSERT INTO keys (id, user_id, hash, prefix, label, created_at, parent_key_id, client_id, expires_at, limits, where_rule, roles) " +
+          "SELECT ?, u.id, ?, ?, ?, ?, k.id, NULL, COALESCE(?, k.expires_at), k.limits, ?, ? FROM keys k JOIN users u ON u.id = k.user_id " +
           // The parent's secret is the one the caller sent: a rotation that landed meanwhile (its old secret is a leaked one) inserts nothing.
           "WHERE k.id = ? AND k.hash = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL " +
           `AND ${staffSql("u")} AND (k.expires_at IS NULL OR k.expires_at > ?)`,
       )
-      .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, where && JSON.stringify(where), ctx.key.id, parentHash, createdAt),
-    // Right after the insert it guards; the rule is in the detail only when the child has one.
+      .bind(
+        id, await hashKey(key), prefix, label, createdAt, expiresAt, where && JSON.stringify(where), roles && rolesJson(roles),
+        ctx.key.id, parentHash, createdAt,
+      ),
+    // Right after the insert it guards; the rule and the table are in the detail only when the child has them.
     ...logSelect(
       ctx,
-      `SELECT 'key.create', 'key', ?, NULL, ?, json_object('user', u.name, 'parent', ?${where ? ", 'where', json(?)" : ""}) FROM users u WHERE u.id = ? AND changes() = 1`,
-      [id, label, ctx.key.id, ...(where ? [JSON.stringify(where)] : []), ctx.user.id],
+      `SELECT 'key.create', 'key', ?, NULL, ?, json_object('user', u.name, 'parent', ?${where ? ", 'where', json(?)" : ""}${roles ? ", 'roles', json(?)" : ""}) ` +
+        "FROM users u WHERE u.id = ? AND changes() = 1",
+      [id, label, ctx.key.id, ...(where ? [JSON.stringify(where)] : []), ...(roles ? [rolesJson(roles)] : []), ctx.user.id],
     ),
   ]);
   if (inserted!.meta.changes === 0) {
     throw keyChanged(ctx.key.id);
   }
   return { key, info: await readKeyInfo(ctx, id) };
+}
+
+/**
+ * A child key's own table: none when left out or null; else a valid child table (checkedKeyRoles) no wider than the caller's
+ * effective table, where both are expanded over the restricted collections (the comparison delegated invites use).
+ */
+function childRoles(ctx: Ctx & { user: { roles: RoleTable; restricted: readonly string[] } }, input: unknown): RoleTable | null {
+  if (input === undefined || input === null) return null;
+  const table = checkedKeyRoles(input);
+  const wider = widerKeys(expandTable(table, ctx.user.restricted), ctx.user.roles);
+  if (wider.length === 0) return table;
+  throw new FemtoError("forbidden", "A child key gets no more than you have", {
+    hint: `Wider than yours in: ${widerList(wider)}. Give a lower role there, or leave roles out for your own rights.`,
+  });
 }
 
 /** A label from an app we do not control: made valid (control characters out, cut to the limit) or dropped; never throws. */

@@ -196,6 +196,17 @@ describe("scheduling", () => {
     expect(r.structuredContent.warnings).toEqual([`data.category points at ${facet.id}, which the public cannot see (draft), so public pages show nothing for it.`]);
   });
 
+  it("create_collection and update_collection take restricted, and a non-boolean is refused", async () => {
+    const client = await connect(K);
+    const created = await call(client, "create_collection", { name: "hr-files", restricted: true, fields: [{ name: "title", type: "text" }] });
+    expect(created.structuredContent.restricted).toBe(true);
+    const off = await call(client, "update_collection", { name: "hr-files", patch: { restricted: false } });
+    expect(off.structuredContent.restricted).toBe(false);
+    const bad = await call(client, "update_collection", { name: "hr-files", patch: { restricted: "yes" } });
+    expect(bad.isError).toBe(true);
+    expect(JSON.stringify(bad.content)).toContain("restricted");
+  });
+
   it("create_collection takes href, and update_collection clears it with null", async () => {
     const client = await connect(K);
     const made = await call(client, "create_collection", { ...news, href: "https://example.com/news/{slug}" });
@@ -1140,7 +1151,7 @@ describe("roles", () => {
     // One consistent story: it reads and works only where it has a role, and a collection it does not see may be outside them.
     expect(text.split("\n")[1]).toBe("Your roles: editor in events and news.");
     expect(text).toContain(
-      "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are a contributor or editor; any other collection looks to you as it does to a visitor",
+      "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are an editor, and the drafts you created where you are a contributor; any other collection looks to you as it does to a visitor",
     );
     expect(text).not.toContain("read every collection and entry");
     expect(text).toContain(
@@ -1235,7 +1246,7 @@ describe("roles", () => {
     }
   });
 
-  it("a contributor's workflow: create, request review, shows up as pending; it cannot publish or edit others' drafts", async () => {
+  it("a contributor's workflow: create, request review, shows up as pending; it cannot publish or find others' drafts", async () => {
     const admin = await connect(K);
     await call(admin, "create_collection", news);
     const adminDraft = (await call(admin, "create_entry", { collection: "news", data: { title: "Boss draft" } })).structuredContent;
@@ -1254,7 +1265,7 @@ describe("roles", () => {
 
     const foreign = await call(client, "update_entry", { collection: "news", id: adminDraft.id, data: { title: "Hijack" } });
     expect(foreign.isError).toBe(true);
-    expect(errorOf(foreign).code).toBe("forbidden");
+    expect(errorOf(foreign).code).toBe("not_found");
 
     // There is no withdraw: a request stays until the entry is published.
     expect((await call(client, "withdraw_review", { collection: "news", id })).isError).toBe(true);
@@ -1290,6 +1301,45 @@ describe("roles", () => {
       expect(r.isError, name).toBe(true);
       expect(r.content[0].text, name).toMatch(/not found/i);
     }
+  });
+
+  it("instructions carry the 0.37.0 fences: restricted (admins), a contributor's own drafts, publishing in private, a delegate's never-wider line", async () => {
+    const restricted =
+      'A collection with restricted: true is closed to "*": only users whose roles name it, managers and admins reach it. Create a department\'s private collection with restricted: true, then name it in the roles of the people who work in it.';
+    const never =
+      'Your "*" and your none entries count too: an invitee\'s "*" must keep your none entries (payroll=visitor), and restricted collections must be named in both tables.';
+    const own = "- read published entries and the drafts you created; drafts of others are not shown to you";
+    const admin = (await connect(K)).getInstructions()!;
+    const contributor = (await connect(await contributorKey())).getInstructions()!;
+    const editor = (await connect(await editorKey())).getInstructions()!;
+    const manager = (await connect(await managerKey())).getInstructions()!;
+    expect(admin).toContain(restricted);
+    for (const text of [contributor, editor, manager]) expect(text).not.toContain("restricted: true");
+    // A contributor reads published entries and its own drafts; an editor reads every draft.
+    expect(contributor).toContain(own);
+    expect(contributor).not.toContain("including drafts and entries waiting for review");
+    expect(editor).not.toContain(own);
+    expect(editor).toContain("- read every collection and entry, including drafts and entries waiting for review");
+    expect(contributor).toContain("drafts you created too (drafts of others are never listed)");
+    // Publishers are told that publishing in a private collection releases the entry inside the company.
+    const publishInPrivate = "publish_entry releases the entry inside the company: readers see it from then on.";
+    for (const text of [editor, manager, admin]) expect(text).toContain(publishInPrivate);
+    expect(contributor).not.toContain(publishInPrivate);
+    // Only a delegate gets the never-wider line.
+    await call(await connect(K), "create_collection", news);
+    const dee = (await connect(await userKey({ "*": "editor", payroll: "visitor" }, "dee", "u_dee", { canInvite: true }))).getInstructions()!;
+    expect(dee).toContain(never);
+    for (const text of [contributor, editor, manager, admin]) expect(text).not.toContain(never);
+  });
+
+  it("'Your roles' describes the effective table: a restricted collection the caller does not reach is left out", async () => {
+    const admin = await connect(K);
+    await call(admin, "create_collection", { ...news, name: "hr-files", restricted: true });
+    await call(admin, "create_collection", news);
+    const star = (await connect(await userKey({ "*": "editor" }, "ed2", "u_ed2"))).getInstructions()!;
+    expect(star).not.toContain("hr-files");
+    const named = (await connect(await userKey({ "*": "editor", "hr-files": "reader" }, "hr", "u_hr"))).getInstructions()!;
+    expect(named).toContain("Your roles: reader in hr-files; editor in every other collection.");
   });
 
   it("instructions: a contributor cannot publish, an editor reviews pending, the admin creates collections", async () => {
@@ -1794,6 +1844,8 @@ describe("private files over MCP", () => {
     expect(JSON.parse((await call(client, "update_media", { id: s.cv, private: "false" })).content[0].text).private).toBe(false);
     expect((await call(await connect(await key("hanako")), "copy_media", { id: s.pub, private: false })).isError).toBeFalsy(); // a contributor copies, as it uploads
     // A private file into public media needs the rights of making it public: a contributor is refused, a scoped editor of its collection is not.
+    // A published entry holds photo, so the contributor opens it.
+    await call(client, "create_entry", { collection: "applications", data: { name: "B", photos: [s.photo] }, status: "published" });
     const hanako = await connect(await key("hanako"));
     expect(errorOf(await call(hanako, "copy_media", { id: s.photo, private: false }))).toMatchObject({ code: "forbidden" });
     expect((await call(hanako, "copy_media", { id: s.photo, private: "staff" })).isError).toBeFalsy();
@@ -1833,8 +1885,9 @@ describe("private files over MCP", () => {
 
   it("get_media_url answers a link for every staff role that may open the file", async () => {
     const s = await privateSite();
-    for (const client of [await connect(K), await connect(await key("hanako"))]) {
-      const r = await call(client, "get_media_url", { id: s.cv, expires: "7d" });
+    // The owner opens the draft's cv; a contributor the pdf of a published quote.
+    for (const [client, id] of [[await connect(K), s.cv], [await connect(await key("hanako")), s.quotePdf]] as const) {
+      const r = await call(client, "get_media_url", { id, expires: "7d" });
       expect((r.structuredContent as { url: string }).url).toContain("sig=");
     }
     expect(errorOf(await call(await connect(await key("sae")), "get_media_url", { id: s.quotePdf }))).toMatchObject({ code: "not_found" }); // another collection's file

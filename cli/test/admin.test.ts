@@ -100,6 +100,20 @@ describe("login", () => {
     expect(err.join("") + out.join("")).not.toContain(KEY);
   });
 
+  it("a 401 Invalid API key at login prints the CLI's hint in place of the server's, in --json too", async () => {
+    const answer = () => Response.json({ error: { code: "unauthorized", message: "Invalid API key", hint: "Send the key in the Authorization header" } }, { status: 401 });
+    const HINT = "Check that you copied the whole key (fcms_ and 32 letters and digits). A revoked key cannot be used: ask whoever gave it to you for a new invitation.";
+    fetchMock.mockResolvedValueOnce(answer());
+    await expect(run("login", "--url", "https://cms.test", "--key", KEY)).rejects.toThrow("exit 1");
+    expect(err.join("")).toContain(`Hint: ${HINT}`);
+    expect(err.join("")).not.toContain("Authorization header");
+    err.length = 0;
+    fetchMock.mockResolvedValueOnce(answer());
+    await expect(run("--json", "login", "--url", "https://cms.test", "--key", KEY)).rejects.toThrow("exit 1");
+    expect(JSON.parse(err.join("")).error.hint).toBe(HINT);
+    expect(err.join("")).not.toContain(KEY);
+  });
+
   it("still derives a name when the host cannot be used as is (e.g. localhost:8787)", async () => {
     await run("login", "--url", "http://localhost:8787", "--key", KEY);
     expect(loadConfig().current).toBe("localhost");

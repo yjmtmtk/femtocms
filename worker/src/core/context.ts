@@ -11,11 +11,26 @@ import type { From, WhereRule } from "./where";
  */
 export interface CollectionMemo { all: Collection[] | null; byName: Map<string, Collection | null> }
 
-/** The user behind the calling key. `role` is the strongest role of `roles` (topRole); `roles` is the user's role table. */
+/**
+ * The user behind the calling key. `roles` is the effective table (effectiveTable: the user's table, met with the key's own
+ * table, expanded over the restricted collections): every access check reads it, and `role` is its strongest role (topRole).
+ */
 export interface CallerUser {
   id: string; name: string; role: UserRole;
+  /** The effective table: every access check reads this. */
   roles: RoleTable;
-  /** Whether the user may invite people (a delegate). */
+  /** The user's stored table: the delegate guards compare its text (rolesJson); GET /api/me answers it. */
+  storedRoles: RoleTable;
+  /** The calling key's own table (a child key with a table of its own), else null. */
+  keyRoles: RoleTable | null;
+  /**
+   * The restricted collections hidden from the caller: the effective table gives no role there and neither the user's table
+   * nor the key's own names them (effectiveTable). They answer as unknown names, and no "Your roles" line names them.
+   */
+  hidden: readonly string[];
+  /** Every restricted collection, live or in the trash, as the authentication statement read them. */
+  restricted: readonly string[];
+  /** Whether the caller may invite people (a delegate): the user's, but false on a key with its own table. */
   canInvite: boolean;
 }
 
@@ -55,11 +70,17 @@ export interface Ctx {
 }
 
 /**
- * A context. `user.roles` defaults to `{ "*": role }` and `user.canInvite` to false: only internal and test contexts leave them
- * out (a key caller passes the user's stored table, whose topRole is `role`).
+ * A context. `user.roles` defaults to `{ "*": role }`, `storedRoles` to `roles`, `keyRoles` to null, `hidden` and
+ * `restricted` to none and `canInvite` to false: only internal and test contexts leave them out (a key caller passes the
+ * effective table, whose topRole is `role`, and the rest as authentication read it). A key with its own table never invites.
  */
 export function createCtx(
-  env: Env, origin: string, role: Role, user?: { id: string; name: string; roles?: RoleTable; canInvite?: boolean }, key?: CallerKey,
+  env: Env, origin: string, role: Role,
+  user?: {
+    id: string; name: string; roles?: RoleTable; storedRoles?: RoleTable; keyRoles?: RoleTable | null;
+    hidden?: readonly string[]; restricted?: readonly string[]; canInvite?: boolean;
+  },
+  key?: CallerKey,
 ): Ctx {
   return {
     env,
@@ -68,12 +89,19 @@ export function createCtx(
     siteName: env.SITE_NAME,
     origin,
     role,
-    user: user && role !== "public"
-      ? { id: user.id, name: user.name, role, roles: user.roles ?? { "*": role }, canInvite: user.canInvite ?? false }
-      : null,
+    user: user && role !== "public" ? callerUser(role, user) : null,
     key: key && role !== "public" ? key : null,
     now: () => new Date(),
     memo: { all: null, byName: new Map() },
+  };
+}
+
+function callerUser(role: UserRole, user: NonNullable<Parameters<typeof createCtx>[3]>): CallerUser {
+  const roles = user.roles ?? { "*": role };
+  const keyRoles = user.keyRoles ?? null;
+  return {
+    id: user.id, name: user.name, role, roles, storedRoles: user.storedRoles ?? roles, keyRoles,
+    hidden: user.hidden ?? [], restricted: user.restricted ?? [], canInvite: (user.canInvite ?? false) && keyRoles === null,
   };
 }
 

@@ -479,3 +479,60 @@ describe("form uploads (a submitter's private files)", () => {
     expect((await pruneMedia(admin(), {})).count).toBe(media.unused.count);
   });
 });
+
+describe("usage counts only what the caller reads (0.37.0)", () => {
+  // notes (private): the caller reads it as a reader; inbox (private): a contributor; hr (private, restricted): hidden from "*".
+  const mixed = () => userCtx({ "*": "reader", inbox: "contributor" }, "u_mix", "mix", undefined, { restricted: ["hr"] });
+  // hrH of the acceptance run: every collection read, editor where it works, no contributor-only collection.
+  const head = () => userCtx({ "*": "reader", inbox: "editor" }, "u_head", "head", undefined, { restricted: ["hr"] });
+
+  beforeEach(async () => {
+    for (const name of ["notes", "inbox"]) {
+      await createCollection(admin(), { name, public: false, fields: [{ name: "title", type: "text" }, { name: "file", type: "file" }] });
+    }
+    await createCollection(admin(), { name: "hr", public: false, restricted: true, fields: [{ name: "title", type: "text" }, { name: "file", type: "file" }] });
+  });
+
+  it("drafts, revisions, trashed entries and private files follow the read rule; an admin's counts are unchanged", async () => {
+    const before = await getUsage(admin());
+    const f = (name: string, by: string) => uploadAs(by, { private: name, hoursAgo: 2, bytes: PDF, filename: "f.pdf" });
+    // notes: a published entry holding a file, a scheduled one, a draft holding a file, an unheld file of another, and own.
+    const heldPub = await f("notes", "u_other");
+    const heldDraft = await f("notes", "u_other");
+    await f("notes", "u_other"); // unheld
+    await f("notes", "u_mix"); // the caller's own upload
+    const p = await createEntry(admin(), "notes", { data: { title: "p", file: heldPub }, status: "published" });
+    await updateEntry(admin(), "notes", p.id, { data: { title: "p2", file: heldPub } }); // one revision
+    await createEntry(admin(), "notes", { data: { title: "later" }, status: "published", publishedAt: "2999-01-01T00:00:00.000Z" });
+    await createEntry(admin(), "notes", { data: { title: "d", file: heldDraft } });
+    const tn = await createEntry(admin(), "notes", { data: { title: "trashed" }, status: "published" });
+    await trashEntry(admin(), "notes", tn.id);
+    // inbox: the caller's draft (with its file), another's draft (with its file), a published entry.
+    const mine = await f("inbox", "u_mix");
+    const theirs = await f("inbox", "u_other");
+    await createEntry(mixed(), "inbox", { data: { title: "mine", file: mine } });
+    await createEntry(userCtx({ inbox: "contributor" }, "u_other", "other"), "inbox", { data: { title: "theirs", file: theirs } });
+    await createEntry(admin(), "inbox", { data: { title: "pub" }, status: "published" });
+    // hr (hidden from both callers): a published entry, a draft and a file.
+    const hrFile = await f("hr", "u_other");
+    await createEntry(admin(), "hr", { data: { title: "h", file: hrFile }, status: "published" });
+    await createEntry(admin(), "hr", { data: { title: "hd" } });
+
+    const all = await getUsage(admin());
+    expect(all.entries).toEqual({ count: before.entries.count + 8, drafts: before.entries.drafts + 4, trashed: before.entries.trashed + 1, revisions: before.entries.revisions + 1 });
+    expect(all.media.count).toBe(before.media.count + 7);
+
+    // The mixed caller: notes as a reader (the live published entry only, no draft, no revision, no trash; files: its own
+    // and the one the published entry holds), inbox as a contributor (published and its own draft; files: its own, not
+    // the one of another's draft), hr not at all.
+    const m = await getUsage(mixed());
+    expect(m.entries).toEqual({ count: before.entries.count + 3, drafts: before.entries.drafts + 1, trashed: before.entries.trashed, revisions: before.entries.revisions });
+    expect(m.media.count).toBe(before.media.count + 3);
+    // The head reads notes as a reader too, and every draft of inbox; hr not at all.
+    const h = await getUsage(head());
+    expect(h.entries).toEqual({ count: before.entries.count + 4, drafts: before.entries.drafts + 2, trashed: before.entries.trashed, revisions: before.entries.revisions });
+    expect(h.media.count).toBe(before.media.count + 3); // notes: the held one; inbox: both
+    // Admin, and an editor everywhere, are unchanged.
+    expect(await getUsage(userCtx({ "*": "editor" }, "u_ed", "ed"))).toEqual(all);
+  });
+});

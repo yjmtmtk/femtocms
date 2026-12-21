@@ -31,7 +31,7 @@ beforeEach(async () => {
   await createCollection(admin(), news);
   const a = await createEntry(admin(), "news", { slug: "a", data: { title: "Apple", category: "info", price: 500, tags: ["a", "b"], featured: true, when: "2026-01-01T00:00:00Z" } });
   const b = await createEntry(admin(), "news", { slug: "b", data: { title: "Banana 100%", category: "event", price: 1000, tags: ["c"], featured: false, when: "2026-02-01T00:00:00Z" } });
-  const c = await createEntry(admin(), "news", { slug: "c", data: { title: "Cherry", category: "info", price: 2000 } });
+  const c = await createEntry(member(), "news", { slug: "c", data: { title: "Cherry", category: "info", price: 2000 } });
   ids = [a.id, b.id, c.id];
   await publishEntry(admin(), "news", a.id);
   await publishEntry(admin(), "news", b.id);
@@ -96,9 +96,11 @@ describe("listEntryRecords", () => {
     expect((await listEntryRecords(admin(), "news", { limit: 0 })).limit).toBe(1);
     expect((await listEntryRecords(admin(), "news", {})).limit).toBe(10);
   });
-  it("public sees only published entries even with status=all", async () => {
-    expect((await listEntryRecords(pub(), "news", { status: "all" })).items).toHaveLength(2);
-    expect((await listEntryRecords(reader(), "news", { status: "draft" })).items).toHaveLength(2);
+  it("public and a read key see only published entries; asking for drafts is refused", async () => {
+    expect((await listEntryRecords(pub(), "news", { status: "published" })).items).toHaveLength(2);
+    expect((await listEntryRecords(reader(), "news", {})).items).toHaveLength(2);
+    await expect(listEntryRecords(pub(), "news", { status: "all" })).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(listEntryRecords(reader(), "news", { status: "draft" })).rejects.toMatchObject({ code: "forbidden" });
   });
   it("admin can filter by status; the default is published", async () => {
     expect((await listEntryRecords(admin(), "news", {})).items).toHaveLength(2);
@@ -187,20 +189,20 @@ describe("listEntryRecords", () => {
   });
 });
 
-describe("member keys see drafts", () => {
-  it("a member lists drafts with status=draft and status=all; a read key still gets only published entries", async () => {
+describe("member keys see their own drafts", () => {
+  it("a member lists its own drafts with status=draft and status=all; a read key is refused both", async () => {
+    await createEntry(admin(), "news", { data: { title: "Durian" } }); // not the member's: it does not see it
     expect(titles(await listEntryRecords(member(), "news", q("status=draft")))).toEqual(["Cherry"]);
     const all = await listEntryRecords(member(), "news", q("status=all"));
     expect(all.items).toHaveLength(3);
     expect(all.items.map(e => e.id).sort()).toEqual([...ids].sort());
     for (const status of ["draft", "all"]) {
-      const r = await listEntryRecords(reader(), "news", q(`status=${status}`));
-      expect(r.items.every(e => e.status === "published"), status).toBe(true);
-      expect(r.items, status).toHaveLength(2);
+      await expect(listEntryRecords(reader(), "news", q(`status=${status}`)), status).rejects.toMatchObject({ code: "forbidden" });
     }
+    expect((await listEntryRecords(reader(), "news", q("status=published"))).items).toHaveLength(2);
   });
 
-  it("a member reads a draft by id; a read key gets not_found", async () => {
+  it("a member reads its own draft by id; a read key gets not_found", async () => {
     expect(await getEntryRecord(member(), "news", ids[2])).toMatchObject({ id: ids[2], status: "draft" });
     await expect(getEntryRecord(reader(), "news", ids[2])).rejects.toMatchObject({ code: "not_found" });
   });
@@ -228,13 +230,10 @@ describe("status=pending", () => {
     expect((await listEntryRecords(admin(), "news", q("status=pending"))).items).toHaveLength(0);
   });
 
-  it("a read key and the public get published entries only, like status=draft", async () => {
+  it("a read key and the public are refused, like status=draft", async () => {
     await requestReview(admin(), "news", ids[2]);
-    for (const ctx of [reader(), pub()]) {
-      const r = await listEntryRecords(ctx, "news", q("status=pending"));
-      expect(r.items).toHaveLength(2);
-      expect(r.items.every(e => e.status === "published")).toBe(true);
-    }
+    await expect(listEntryRecords(reader(), "news", q("status=pending"))).rejects.toMatchObject({ code: "forbidden" });
+    await expect(listEntryRecords(pub(), "news", q("status=pending"))).rejects.toMatchObject({ code: "unauthorized" });
   });
 
   it("the invalid-status hint mentions pending", () => {
@@ -297,22 +296,22 @@ describe("visibleWhere", () => {
   const c = { id: "c_vis000000001" } as Collection;
   it("answers the status it applied: what staff asked for, published for everyone else", () => {
     const now = "2026-12-16T00:00:00.000Z";
-    expect(visibleWhere(c, "admin", "draft", now).status).toBe("draft");
-    expect(visibleWhere(c, "contributor", "pending", now).status).toBe("pending");
-    expect(visibleWhere(c, "public", "draft", now).status).toBe("published");
-    expect(visibleWhere(c, "reader", "all", now).status).toBe("published");
+    expect(visibleWhere(c, { role: "admin", userId: null }, "draft", now).status).toBe("draft");
+    expect(visibleWhere(c, { role: "contributor", userId: null }, "pending", now).status).toBe("pending");
+    expect(visibleWhere(c, { role: "public", userId: null }, "draft", now).status).toBe("published");
+    expect(visibleWhere(c, { role: "reader", userId: null }, "all", now).status).toBe("published");
   });
 });
 
 describe("ORDER BY", () => {
   const titled: Collection = {
-    id: "c_order0000001", name: "t", label: null, description: null, kind: "list", public: true, href: null,
+    id: "c_order0000001", name: "t", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields: [{ name: "title", type: "text" }], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   };
   const NOW = "2026-12-16T00:00:00.000Z";
   const T = "json_extract(data, '$.title')";
   const orderBy = (role: "public" | "admin", sort?: string) => {
-    const sql = buildListQuery(titled, { sort }, role, NOW, 100).sql;
+    const sql = buildListQuery(titled, { sort }, { role, userId: null }, NOW, 100).sql;
     return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
   };
 
@@ -332,7 +331,7 @@ describe("ORDER BY", () => {
   it("a draft or pending list in the default order starts with a unary + (the planner would walk every live entry)", () => {
     const plain = "published_at DESC, created_at DESC, id ASC";
     const order = (role: "public" | "admin", status: "published" | "draft" | "pending" | "all", sort?: string) => {
-      const sql = buildListQuery(titled, { status, sort }, role, NOW, 100).sql;
+      const sql = buildListQuery(titled, { status, sort }, { role, userId: null }, NOW, 100).sql;
       return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
     };
     expect(order("admin", "draft")).toBe(`+${plain}`);
@@ -352,25 +351,25 @@ describe("ORDER BY", () => {
 
 describe("limit up to the plan's list max", () => {
   const c: Collection = {
-    id: "c_limit0000001", name: "t", label: null, description: null, kind: "list", public: true, href: null,
+    id: "c_limit0000001", name: "t", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields: [{ name: "title", type: "text" }, { name: "body", type: "markdown" }, { name: "ref", type: "reference", collection: "t" }],
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   };
   const NOW = "2026-12-16T00:00:00.000Z";
   it("the max is kept, with and without fields, expand or html; more is lowered, less than 1 raised", () => {
     for (const extra of [{}, { fields: ["title"] }, { expand: ["ref"] }, { html: true }]) {
-      const q = buildListQuery(c, { limit: 1000, ...extra }, "public", NOW, 1000);
+      const q = buildListQuery(c, { limit: 1000, ...extra }, { role: "public", userId: null }, NOW, 1000);
       expect(q.limit).toBe(1000);
       expect(q.sql).toContain("LIMIT 1001 OFFSET 0");
       for (const gone of ["cost", "CASE WHEN", "ROW_NUMBER"]) expect(q.sql).not.toContain(gone);
-      const free = buildListQuery(c, { limit: 1000, ...extra }, "public", NOW, 100);
+      const free = buildListQuery(c, { limit: 1000, ...extra }, { role: "public", userId: null }, NOW, 100);
       expect(free.limit).toBe(100);
       expect(free.sql).toContain("LIMIT 101 OFFSET 0");
     }
-    expect(buildListQuery(c, { limit: 5000 }, "public", NOW, 1000).limit).toBe(1000);
-    expect(buildListQuery(c, { limit: 0 }, "public", NOW, 1000).limit).toBe(1);
-    expect(buildListQuery(c, {}, "public", NOW, 100).limit).toBe(10);
-    expect(buildListQuery(c, { limit: 1000 }, "public", NOW, 1000).sql).toMatch(/^SELECT id, .*, data AS fdata FROM entries WHERE .* LIMIT 1001 OFFSET 0$/);
+    expect(buildListQuery(c, { limit: 5000 }, { role: "public", userId: null }, NOW, 1000).limit).toBe(1000);
+    expect(buildListQuery(c, { limit: 0 }, { role: "public", userId: null }, NOW, 1000).limit).toBe(1);
+    expect(buildListQuery(c, {}, { role: "public", userId: null }, NOW, 100).limit).toBe(10);
+    expect(buildListQuery(c, { limit: 1000 }, { role: "public", userId: null }, NOW, 1000).sql).toMatch(/^SELECT id, .*, data AS fdata FROM entries WHERE .* LIMIT 1001 OFFSET 0$/);
   });
 });
 
@@ -384,7 +383,7 @@ describe("indexOrder", () => {
   ];
   const coll = { fields } as Collection;
   const listOrder = (sort: string) => {
-    const sql = buildListQuery(coll, { sort }, "public", NOW, 100).sql;
+    const sql = buildListQuery(coll, { sort }, { role: "public", userId: null }, NOW, 100).sql;
     return sql.slice(sql.indexOf("ORDER BY ") + 9, sql.indexOf(" LIMIT "));
   };
 
@@ -427,7 +426,7 @@ describe("indexableField", () => {
 describe("an eq filter on an indexed field pins its index", () => {
   const NOW = "2026-12-16T00:00:00.000Z";
   const collection = (fields: FieldDef[]): Collection => ({
-    id: "c_pin000000001", name: "p", label: null, description: null, kind: "list", public: true, href: null,
+    id: "c_pin000000001", name: "p", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   });
   const indexed = collection([
@@ -439,7 +438,7 @@ describe("an eq filter on an indexed field pins its index", () => {
     { name: "group", type: "text" }, { name: "sku", type: "text" }, { name: "title", type: "text" }, { name: "n", type: "number" },
   ]);
   const sql = (c: Collection, params: ListParams, role: "public" | "admin" = "public") => {
-    const q = buildListQuery(c, params, role, NOW, 100);
+    const q = buildListQuery(c, params, { role, userId: null }, NOW, 100);
     return { sql: q.sql, countSql: q.countSql, binds: q.binds };
   };
   const PUBLIC = "WHERE collection_id = ? AND +deleted_at IS NULL AND +status = ? AND published_at <= ? AND (unpublish_at IS NULL OR unpublish_at > ?) AND ";
@@ -548,23 +547,23 @@ describe("listWhere", () => {
   const NOW = "2026-12-16T00:00:00.000Z";
   const CID = "c_where0000001";
   const c: Collection = {
-    id: CID, name: "w", label: null, description: null, kind: "list", public: true, href: null,
+    id: CID, name: "w", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields: [{ name: "group", type: "text", index: true }, { name: "code", type: "text" }],
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   };
 
   it("pins the visibility terms for an = on an indexed field, with no order", () => {
-    expect(listWhere(c, { filter: { group: "g7" } }, "public", NOW)).toEqual({
+    expect(listWhere(c, { filter: { group: "g7" } }, { role: "public", userId: null }, NOW)).toEqual({
       whereSql: "collection_id = ? AND +deleted_at IS NULL AND +status = ? AND published_at <= ? AND (unpublish_at IS NULL OR unpublish_at > ?) AND json_extract(data, '$.group') = ?",
       binds: [CID, "published", NOW, NOW, "g7"], status: "published",
     });
-    expect(listWhere(c, { filter: { code: "k" } }, "public", NOW).whereSql).not.toContain("+");
-    expect(listWhere(c, { status: "draft", filter: { group: "g7" } }, "admin", NOW)).toEqual({
+    expect(listWhere(c, { filter: { code: "k" } }, { role: "public", userId: null }, NOW).whereSql).not.toContain("+");
+    expect(listWhere(c, { status: "draft", filter: { group: "g7" } }, { role: "admin", userId: null }, NOW)).toEqual({
       whereSql: "collection_id = ? AND deleted_at IS NULL AND status = ? AND json_extract(data, '$.group') = ?",
       binds: [CID, "draft", "g7"], status: "draft",
     });
-    expect(listWhere(c, { status: "all" }, "public", NOW).status).toBe("published");
-    expect(() => listWhere(c, { filter: { nope: "x" } }, "public", NOW)).toThrow('Field cannot be used in filter: "nope"');
+    expect(listWhere(c, { status: "all" }, { role: "public", userId: null }, NOW).status).toBe("published");
+    expect(() => listWhere(c, { filter: { nope: "x" } }, { role: "public", userId: null }, NOW)).toThrow('Field cannot be used in filter: "nope"');
   });
 });
 
@@ -610,7 +609,7 @@ describe("multiple reference, image and file fields filter like a multi-select",
       { name: "docs", type: "file", multiple: true },
       { name: "cover", type: "image" },
     ] } as Collection;
-    const sql = (filter: ListParams["filter"]) => buildListQuery(coll, { filter }, "public", NOW, 10).sql;
+    const sql = (filter: ListParams["filter"]) => buildListQuery(coll, { filter }, { role: "public", userId: null }, NOW, 10).sql;
     expect(sql({ photos: { contains: "m_a" } })).toContain("json_each(entries.data, '$.photos')");
     expect(sql({ docs: { contains: "m_a" } })).toContain("json_each(entries.data, '$.docs')");
     expect(sql({ cover: "m_a" })).toContain("json_extract(data, '$.cover') = ?");
@@ -629,12 +628,12 @@ describe("now in a date filter", () => {
   const coll = { id: "c_now000000001", fields: [{ name: "when", type: "datetime" }, { name: "label", type: "text" }] } as Collection;
 
   it("stands for the time of the request, for a date field and the built-in dates", () => {
-    const q = buildListQuery(coll, { filter: { when: { gte: "now" }, publishedAt: { lt: "now" }, unpublishAt: { gt: "now" } } }, "public", NOW, 10);
+    const q = buildListQuery(coll, { filter: { when: { gte: "now" }, publishedAt: { lt: "now" }, unpublishAt: { gt: "now" } } }, { role: "public", userId: null }, NOW, 10);
     expect(q.binds.slice(-3)).toEqual([NOW, NOW, NOW]);
   });
 
   it("is a plain string on a field that is not a date", () => {
-    const q = buildListQuery(coll, { filter: { label: "now" } }, "public", NOW, 10);
+    const q = buildListQuery(coll, { filter: { label: "now" } }, { role: "public", userId: null }, NOW, 10);
     expect(q.binds.at(-1)).toBe("now");
   });
 

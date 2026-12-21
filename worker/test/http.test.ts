@@ -465,12 +465,14 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items.map((m: { id: string }) => m.id)).toEqual([id]);
   });
 
-  it("a contributor reads drafts and lists the trash; restoring someone else's published entry needs an editor", async () => {
+  it("a contributor reads its own drafts and lists the trash; restoring someone else's published entry needs an editor", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
-    const draft = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "d" } } }));
+    const other = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "o" } } }));
     const published = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "p" }, status: "published" } }));
     const key = await contributor();
+    const draft = await json(await api("POST", "/api/news", { key, body: { data: { title: "d" } } }));
     expect((await api("GET", `/api/news/${draft.id}`, { key })).status).toBe(200);
+    expect((await api("GET", `/api/news/${other.id}`, { key })).status).toBe(404);
     expect((await json(await api("GET", "/api/news?status=all", { key }))).items).toHaveLength(2);
     await api("DELETE", `/api/news/${published.id}`, { key: K });
     expect((await json(await api("GET", "/api/trash", { key }))).items).toEqual([expect.objectContaining({ id: published.id })]);
@@ -532,6 +534,18 @@ describe("me, users and keys", () => {
     expect(anonymous.status).toBe(401);
     expect((await json(anonymous)).error).toMatchObject({ code: "unauthorized", hint: expect.any(String) });
     expect((await api("GET", "/api/me", { key: generateKey() })).status).toBe(401);
+  });
+
+  it("GET /api/me shows the stored table, keyRoles and the effective strongest role", async () => {
+    const mia = await userKey({ "*": "manager" }, "mia");
+    const made = await json(await api("POST", "/api/keys", { key: mia, body: { label: "script" } }));
+    await env.DB.prepare("UPDATE keys SET roles = ? WHERE id = ?").bind('{"*":"editor"}', made.info.id).run();
+    expect((await json(await api("GET", "/api/me", { key: made.key }))).user).toEqual({
+      id: "u_mia", name: "mia", roles: { "*": "manager" }, keyRoles: { "*": "editor" }, canInvite: false, role: "editor",
+    });
+    const root = (await json(await api("GET", "/api/me", { key: mia }))).user;
+    expect(root).toEqual({ id: "u_mia", name: "mia", roles: { "*": "manager" }, canInvite: false, role: "manager" });
+    expect("keyRoles" in root).toBe(false);
   });
 
   it("every /api/users route and creating keys needs a manager or admin: editor, contributor and reader get 403, no key gets 401 (listing and revoking keys is also their own: see own-keys.test.ts)", async () => {
@@ -807,7 +821,7 @@ describe("me, users and keys", () => {
     await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE user_id = 'u_new'").bind("2999-01-01T00:00:00.000Z").run();
     const res = await api("GET", "/api/me", { key: expired });
     expect([res.status, (await json(res)).error]).toEqual([
-      401, { code: "key_expired", message: "This API key has expired", hint: "Ask a manager or admin for a new key." },
+      401, { code: "key_expired", message: "This API key has expired", hint: "Ask whoever invited you or gave you this key for a new invitation: the delegate who invited you, a manager or an admin." },
     ]);
     expect((await api("GET", "/api/me", { key: later })).status).toBe(200);
     expect((await json(await api("GET", "/api/me", { key: later }))).user).toEqual({ id: "u_new", name: "new", roles: { "*": "editor" }, canInvite: false, role: "editor" });
@@ -1483,11 +1497,14 @@ describe("the activity log over HTTP", () => {
     });
 
     expect((await api("GET", "/api/activity", { key: await userKey("manager", "mia") })).status).toBe(200);
-    const byEditor = await api("GET", "/api/activity", { key: await userKey("editor", "ed") });
+    const byEditor = await api("GET", "/api/activity?collection=news", { key: await userKey("editor", "ed") });
     expect(byEditor.status).toBe(200);
     expect((await json(byEditor)).items[0]).toMatchObject({ action: "collection.create", label: "news", user: "owner", keyId: null, connection: null });
     expect((await api("GET", "/api/activity", { key: await userKey("contributor", "co", "u_co", { collections: ["other"] }) })).status).toBe(200);
-    expect((await api("GET", "/api/activity", { key: await userKey("reader", "rita") })).status).toBe(403);
+    // A reader reads the rows about itself: here its key's creation.
+    const byReader = await api("GET", "/api/activity", { key: await userKey("reader", "rita") });
+    expect(byReader.status).toBe(200);
+    expect((await json(byReader)).items.map((i: { action: string; detail: unknown }) => [i.action, i.detail])).toEqual([["key.create", { user: "rita" }]]);
     expect((await api("GET", "/api/activity", { key: await userKey("submitter", "sub", "u_sub", { collections: ["news"] }) })).status).toBe(403);
     expect((await api("GET", "/api/activity")).status).toBe(401);
   });

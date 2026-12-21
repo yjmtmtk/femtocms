@@ -1,13 +1,13 @@
 // `keys`: create (a key, a child key or an invitation), update, list, revoke and rotate API keys.
 import type { Command } from "commander";
 import { ApiError, type FemtoClient } from "../client";
-import { noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
+import { KEY_ROLES_HINT, cliArg, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { loadConfig, saveConfig } from "../config";
 import { humanList, print } from "../output";
 import { clientFor, collect, connectionFor, guarded, isJson, messageOption, rolesOf } from "./shared";
 import { VERSION } from "../../../worker/src/version";
 import { handoverMessage, isWebsiteUrl } from "../../../worker/src/core/handover";
-import { topRole, type RoleTable } from "../../../worker/src/core/roles";
+import { formatRolesArg, parseRolesArg, topRole, type RoleTable } from "../../../worker/src/core/roles";
 
 /** How much of a new key `login` and `keys rotate` print. */
 export const KEY_SHOWN = 16;
@@ -17,9 +17,13 @@ const HOST_HELP = "Allow the key only on this host name, such as admin.example.c
 
 export interface KeysCreateOpts {
   child?: boolean; invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[]; ip?: string[]; host?: string[];
+  roles?: string;
 }
-/** A new key (`{ key, info }`), or with `--invite` the invitation note (`{ info, invitation }`): the ticket is never printed by itself and there is no key. */
-export type KeysCreateResult = { key: string; info: KeyInfo } | { info: KeyInfo; invitation: string };
+/**
+ * A new key (`{ key, info }`), or with `--invite` the invitation note (`{ info, invitation, ticket }`, no key): `invitation` is the
+ * handover message and `ticket` the `fcmsi_...` text in it, which only `--json` shows (the human output is the note).
+ */
+export type KeysCreateResult = { key: string; info: KeyInfo } | { info: KeyInfo; invitation: string; ticket: string };
 
 export interface KeyInfo {
   id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
@@ -31,6 +35,8 @@ export interface KeyInfo {
   refusedAt?: string | null;
   /** null for a key not made by an invitation; `{ until, used: false }` while the invitation is unused, `{ until: null, used: true }` once exchanged. Absent from an older Worker's answer. */
   invitation?: { until: string | null; used: boolean } | null;
+  /** The key's own role table (a child key made with --roles), or null for none. Absent from an older Worker's answer. */
+  roles?: RoleTable | null;
 }
 
 /** The `expires` column of `keys list`: the time (UTC), with `expired` once it has passed; `-` for a key that never expires. */
@@ -53,10 +59,11 @@ function whereOf(k: KeyInfo): string {
   return own || "-";
 }
 
-/** The `state` column: `revoked`, else `invited` (an unused invitation that has not ended), `invite expired`, else `active`. */
+/** The `state` column: `revoked`, else `invited` (an unused invitation that has not ended), `invite expired`, else `expired` (past its expiry), else `active`. */
 function stateOf(k: KeyInfo): string {
   if (k.revokedAt) return "revoked";
   if (k.invitation && !k.invitation.used) return k.invitation.until && Date.parse(k.invitation.until) > Date.now() ? "invited" : "invite expired";
+  if (k.expired) return "expired";
   return "active";
 }
 
@@ -102,12 +109,13 @@ async function revokeUnruled(client: FemtoClient, id: string): Promise<never> {
 
 /**
  * Creates a key for an existing user and prints it once; the server never shows it again.
- * With `invite` it makes an invitation instead (`{ info, invitation }`, no key): the person exchanges its one-time ticket once for
+ * With `invite` it makes an invitation instead (`{ info, invitation, ticket }`, no key): the person exchanges its one-time ticket once for
  * their own key, and `invitation` is the handover message that holds it; `website` (only with `invite`) adds its Website line.
- * The user's role and the site name are read first, so a reader, an unknown user or a failed read leaves no unused invitation behind.
+ * The user's role and the site name are read first, so a submitter, an unknown user or a failed read leaves no unused invitation behind.
  */
 export async function keysCreate(client: FemtoClient, user: string | undefined, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
   if (opts.child) return keysCreateChild(client, user, opts);
+  if (opts.roles !== undefined) throw new Error(KEY_ROLES_HINT);
   if (user === undefined) throw new Error("Give <user>, or --child for a key of your own");
   if (opts.website !== undefined && !opts.invite) throw new Error("--website is only used with --invite");
   if (opts.website !== undefined && !isWebsiteUrl(opts.website)) {
@@ -143,14 +151,9 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
     throw new Error(`User "${user}" was added while this ran, so its invitation was revoked at once. Run this again`);
   }
   const top = topRole(rolesOf(found));
-  if (top === "reader") {
-    throw new ApiError(400, "bad_request", `${found.name} is a reader, and readers cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and read through the HTTP API.",
-    });
-  }
   if (top === "submitter") {
     throw new ApiError(400, "bad_request", `${found.name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and write through the HTTP API.",
+      hint: `A submitter gets a key, not an invitation: femtocms keys create ${cliArg(found.name)} makes one for the form's server.`,
     });
   }
 
@@ -171,19 +174,23 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
     version: VERSION,
     website: opts.website,
   });
-  return { info, invitation };
+  return { info, invitation, ticket };
 }
 
-/** A child key of the caller's own key for one app: shares its write limits, ends no later, is revoked with it. Printed once, like any new key. */
+/**
+ * A child key of the caller's own key for one app: shares its write limits, ends no later, is revoked with it, and with `roles` (the
+ * `users add` short form) has fewer rights than the caller. Printed once, like any new key.
+ */
 async function keysCreateChild(client: FemtoClient, user: string | undefined, opts: KeysCreateOpts): Promise<{ key: string; info: KeyInfo }> {
   if (user !== undefined) throw new Error("--child makes a key of your own: leave out <user>");
   const clash = opts.invite ? "invite" : opts.replace ? "replace" : opts.limit?.length ? "limit" : opts.website !== undefined ? "website" : undefined;
   if (clash) throw new Error(`--${clash} cannot be combined with --child`);
   if (opts.label === undefined) throw new Error("--child needs --label <app>: name the app that will use the key");
-  const body: { label: string; expiresAt?: string; where?: WhereBody } = { label: opts.label };
+  const body: { label: string; expiresAt?: string; where?: WhereBody; roles?: Record<string, string> } = { label: opts.label };
   if (opts.expires !== undefined) body.expiresAt = parseDuration(opts.expires, new Date()) ?? opts.expires;
   const where = whereBody(opts);
   if (where) body.where = where;
+  if (opts.roles !== undefined) body.roles = parseRolesArg(opts.roles);
   return client.request<{ key: string; info: KeyInfo }>("POST", "/api/keys", { json: body });
 }
 
@@ -240,7 +247,7 @@ export function registerKeys(program: Command): void {
       .description("Create a key for an existing user, or with --child a child key of your own (a key is shown only once)"),
   )
     .option("--child", "Make a child key of your own key for one app (needs --label): it shares your key's write limits, ends no later than it, and is revoked with it")
-    .option("--invite", "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key")
+    .option("--invite", "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key; with --json the answer also holds the ticket (fcmsi_...) alone as ticket")
     .option("--website <url>", "With --invite: the public website whose pages show the CMS content, added to the invitation")
     .option("--label <text>", "Name what uses this key (for example claude-code), so you can tell your keys apart")
     .option("--replace", "Revoke the user's other keys")
@@ -248,6 +255,7 @@ export function registerKeys(program: Command): void {
     .option("--limit <n/per>", "At most n writes per minute, hour, day, month or year (UTC), such as 5/minute. Repeat for up to three. A submitter's key gets 5/minute and 100/day when none is given", collect)
     .option("--ip <range>", IP_HELP, collect)
     .option("--host <name>", HOST_HELP, collect)
+    .option("--roles <table>", "With --child: fewer rights for the child key, such as reader, or reader,payroll=visitor; never wider than yours")
     .action(
       guarded(async (user: string | undefined, o: KeysCreateOpts, cmd: Command) => {
         print(await keysCreate(clientFor(cmd), user, o), {
@@ -286,10 +294,10 @@ export function registerKeys(program: Command): void {
           json: isJson(cmd),
           human: (r) => {
             const rows = (r as { items: KeyInfo[] }).items.map((k) => [
-              k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", expiresOf(k), limitsOf(k), whereOf(k), k.refusedAt ?? "-",
-              stateOf(k),
+              k.id, k.user.name, k.label ?? "-", k.prefix, viaOf(k), k.createdAt, k.lastUsedAt ?? "-", expiresOf(k), limitsOf(k),
+              k.roles ? formatRolesArg(k.roles) : "-", whereOf(k), k.refusedAt ?? "-", stateOf(k),
             ]);
-            return humanList(["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "where", "refused", "state"], rows);
+            return humanList(["id", "user", "label", "prefix", "via", "created", "last used", "expires", "limits", "roles", "where", "refused", "state"], rows);
           },
         });
       }),

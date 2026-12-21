@@ -249,14 +249,16 @@ describe("a delegate's log", () => {
     const { user: hana } = await addUser(dee(), { name: "hana", roles: { news: "editor" } });
     const { user: ed } = await addUser(mia(), { name: "ed", roles: { news: "editor" } });
     await createKey(admin(), ed.id);
-    await createKey(admin(), "dee");
+    const deeKey = (await createKey(admin(), "dee")).info;
     await updateUser(mia(), "dee", { roles: { news: "editor", column: "reader" } });
+    // Besides hana's rows, only the rows about dee herself (her key, her table).
+    const own = [["user.update", "u_dee"], ["key.create", deeKey.id]];
     const seen = await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee"), {});
-    expect(pairs(seen.items)).toEqual([["user.add", hana.id]]);
-    expect((await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee", false), {})).items).toEqual([]);
+    expect(pairs(seen.items)).toEqual([...own, ["user.add", hana.id]]);
+    expect(pairs((await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee", false), {})).items)).toEqual(own);
     // Once an admin makes hana independent, her rows leave the view, past ones too.
     await updateUser(admin(), "hana", { invitedBy: null });
-    expect((await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee"), {})).items).toEqual([]);
+    expect(pairs((await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee"), {})).items)).toEqual(own);
     // A manager's view (its reach binds nothing) still reads them.
     expect((await listActivity(mia(), { target: hana.id })).items.map((i) => i.action)).toEqual(["user.update", "user.add"]);
   });
@@ -267,7 +269,7 @@ describe("a delegate's log", () => {
     const { user: hana } = await addUser(dee(), { name: "hana", roles: { news: "editor" } });
     const { info } = await createKey(dee(), "hana", { invitation: true });
     const { user: kim } = await addUser(wide(), { name: "kim", roles: { news: "contributor" } });
-    const entry = await createEntry(admin(), "news", { data: { title: "a" } });
+    const entry = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" }); // a contributor reads it too
     expect(pairs((await listActivity(dee(), {})).items)).toEqual([["entry.create", entry.id], ["key.create", info.id], ["user.add", hana.id]]);
     expect(pairs((await listActivity(wide(), {})).items)).toEqual([["entry.create", entry.id], ["user.add", kim.id]]);
     // A target filter and a page: the same rows.

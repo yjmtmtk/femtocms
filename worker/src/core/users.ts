@@ -5,9 +5,10 @@ import { isUniqueViolation } from "./d1";
 import { FemtoError, assertOptionalBoolean, authRequired, invalid } from "./errors";
 import { newId } from "./ids";
 import { checkUserName, cliArg } from "./key-format";
+import { restrictedNames } from "./role-table";
 import {
-  OWNER_ID, canInviteProblem, canManagePeople, checkedRoles, inManagerReach, rolesJson, topRole, widerKeys, type Role, type RoleTable,
-  type UserRole,
+  OWNER_ID, canInviteProblem, canManagePeople, checkedRoles, expandTable, inManagerReach, rolesJson, topRole, widerKeys, type Role,
+  type RoleTable, type UserRole, type Wider,
 } from "./roles";
 
 /**
@@ -65,11 +66,11 @@ const childHint =
 
 /**
  * What a delegate's write repeats in its WHERE: the delegate is still active, still holds canInvite, and still has the table
- * the request authenticated with (the stored text: rolesJson of the table read), so a delegate narrowed, demoted or removed
- * meanwhile writes nothing. Binds: delegateBinds.
+ * the request authenticated with (the stored text: rolesJson of the stored table read, never the effective one), so a
+ * delegate narrowed, demoted or removed meanwhile writes nothing. Binds: delegateBinds.
  */
 const DELEGATE_SQL = "EXISTS (SELECT 1 FROM users d WHERE d.id = ? AND d.can_invite = 1 AND d.removed_at IS NULL AND d.roles = ?)";
-const delegateBinds = (ctx: Ctx): unknown[] => [ctx.user!.id, rolesJson(ctx.user!.roles)];
+const delegateBinds = (ctx: Ctx): unknown[] => [ctx.user!.id, rolesJson(ctx.user!.storedRoles)];
 
 /** Whether a delegate caller changed since the request authenticated (DELEGATE_SQL no longer holds): one read, only after a guarded write changed nothing. */
 export async function delegateChanged(ctx: Ctx): Promise<boolean> {
@@ -137,7 +138,7 @@ export function assertInReach(
   }
   if (!inManagerReach(target)) {
     throw new FemtoError("forbidden", "A manager cannot change a reader", {
-      hint: "A reader is a service account (such as a website's server) that the site's administrator sets up. Ask the site's administrator.",
+      hint: "A table of readers only (a person who reads, such as an auditor, or a service such as a website's server) is invited and looked after only by an admin. Ask the site's administrator.",
     });
   }
 }
@@ -145,10 +146,15 @@ export function assertInReach(
 /** How a refusal names a role: no role in a collection reads as visitor, the table's word for it. */
 const shownRole = (role: Role): string => (role === "public" ? "visitor" : role);
 
+/** The keys where a table is wider than the caller's, as a refusal names them: `payroll (reader; you are visitor)`. */
+export const widerList = (wider: readonly Wider[]): string =>
+  wider.map((w) => `${w.key} (${shownRole(w.invitee)}; you are ${shownRole(w.delegate)})`).join(", ");
+
 /**
  * A manager gives only tables within the manager reach; an admin on a child key too. A delegate gives only reader,
  * contributor, editor and visitor entries with at least one contributor or editor, never wider than their own table
- * (widerKeys). No-op for an admin's root key.
+ * (widerKeys of the given table expanded over the restricted collections, against the delegate's effective table). No-op for
+ * an admin's root key.
  */
 export function assertGrantable(ctx: Ctx, table: RoleTable): void {
   if (isDelegate(ctx)) {
@@ -159,11 +165,10 @@ export function assertGrantable(ctx: Ctx, table: RoleTable): void {
         hint: "Ask a manager or admin for anything else.",
       });
     }
-    const wider = widerKeys(table, ctx.user!.roles);
+    const wider = widerKeys(expandTable(table, ctx.user!.restricted), ctx.user!.roles);
     if (wider.length === 0) return;
-    const where = wider.map((w) => `${w.key} (${shownRole(w.invitee)}; you are ${shownRole(w.delegate)})`).join(", ");
     throw new FemtoError("forbidden", "A user you invite gets no more than you have", {
-      hint: `Wider than yours in: ${where}. Give a lower role there, or ask a manager or admin.`,
+      hint: `Wider than yours in: ${widerList(wider)}. Give a lower role there, or ask a manager or admin.`,
     });
   }
   const reachable = inManagerReach({ id: "", roles: table });
@@ -181,10 +186,10 @@ export function assertGrantable(ctx: Ctx, table: RoleTable): void {
 
 /**
  * A delegate never invites again a user who is now wider than they are (the delegate was narrowed after inviting them): the
- * invitation would hand out more than the delegate has. No-op for anyone else.
+ * invitation would hand out more than the delegate has (both tables expanded, as assertGrantable compares). No-op for anyone else.
  */
 export function assertReinvitable(ctx: Ctx, user: { name: string; roles: RoleTable }): void {
-  if (!isDelegate(ctx) || widerKeys(user.roles, ctx.user!.roles).length === 0) return;
+  if (!isDelegate(ctx) || widerKeys(expandTable(user.roles, ctx.user!.restricted), ctx.user!.roles).length === 0) return;
   throw new FemtoError("forbidden", `"${user.name}" now has more than you have, so you cannot invite them again`, {
     hint: "Narrow their roles first (users update), or ask a manager or admin.",
   });
@@ -233,10 +238,14 @@ async function assertNotInvitee(ctx: Ctx, next: { name: string; canInvite: boole
   });
 }
 
-/** The caller itself, with the strongest role of its table (`role`). Any key may ask; without one it is `unauthorized`. */
-export function getMe(ctx: Ctx): Pick<CallerUser, "id" | "name" | "roles" | "canInvite"> & { role: UserRole } {
+/**
+ * The caller itself: `roles` is the user's stored table, `keyRoles` the calling key's own table (only when it has one), and
+ * `role` the strongest role of the effective table. Any key may ask; without one it is `unauthorized`.
+ */
+export function getMe(ctx: Ctx): Pick<CallerUser, "id" | "name" | "canInvite"> & { roles: RoleTable; keyRoles?: RoleTable; role: UserRole } {
   if (!ctx.user) throw authRequired();
-  return { id: ctx.user.id, name: ctx.user.name, roles: ctx.user.roles, canInvite: ctx.user.canInvite, role: ctx.user.role };
+  const { id, name, storedRoles, keyRoles, canInvite, role } = ctx.user;
+  return { id, name, roles: storedRoles, ...(keyRoles !== null && { keyRoles }), canInvite, role };
 }
 
 /** Internal: a users row by id first, then by name in any case. Removed users are found too. */
@@ -410,12 +419,18 @@ export async function updateUser(
   if (nextRoles !== rolesJson(user.roles)) detail.roles = { from: user.roles, to: next.roles };
   if (next.canInvite !== user.canInvite) detail.canInvite = { from: user.canInvite, to: next.canInvite };
   if (next.invitedBy !== user.invitedBy) detail.invitedBy = { from: user.invitedBy, to: null };
-  // A new table: the active invitees it no longer covers (one read, only on a table change). None of them changes.
+  // A new table: the active invitees it no longer covers (one read, only on a table change; the restricted names too, only when
+  // there are invitees), both tables expanded over the restricted collections. None of them changes.
   let widerInvitees: string[] = [];
   if (nextRoles !== row.roles) {
     const { results } = await ctx.db
       .prepare("SELECT name, roles FROM users WHERE invited_by = ? AND removed_at IS NULL").bind(user.id).all<{ name: string; roles: string }>();
-    widerInvitees = results.filter((r) => widerKeys(JSON.parse(r.roles) as RoleTable, next.roles).length > 0).map((r) => r.name).sort();
+    if (results.length > 0) {
+      const r = await restrictedNames(ctx);
+      const bound = expandTable(next.roles, r);
+      widerInvitees = results.filter((i) => widerKeys(expandTable(JSON.parse(i.roles) as RoleTable, r), bound).length > 0)
+        .map((i) => i.name).sort();
+    }
     if (widerInvitees.length) detail.widerInvitees = widerInvitees;
   }
   const logged: ActivityRow[] = Object.keys(detail).length > 0 ? [{ action: "user.update", targetType: "user", targetId: user.id, label: next.name, detail }] : [];

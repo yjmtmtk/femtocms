@@ -16,7 +16,7 @@ import { getUsage, pruneMedia } from "../src/core/media-usage";
 import { presentEntry, readCollectionEntries } from "../src/core/present";
 import { createPreviewUrl } from "../src/core/preview";
 import { getRevision, listRevisions } from "../src/core/revisions";
-import { assertRoleIn, collectionsAtLeast, publicMediaRole, readRoleIn, roleIn } from "../src/core/role-table";
+import { assertRoleIn, collectionsAtLeast, publicMediaRole, readRoleIn, restrictedNames, roleIn } from "../src/core/role-table";
 import { readStats } from "../src/core/stats";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -72,7 +72,7 @@ describe("role-table helpers", () => {
     expect(s.hint).toMatch(/^Your role in "column" is reader\. /);
     // A table of one entry gets the hint as before.
     const r = (() => { try { assertStaffIn(userCtx({ "*": "reader" }, "u", "u"), "column"); } catch (x) { return x as FemtoError; } })()!;
-    expect(r.hint).toBe("A reader can only read published entries. Ask an admin to do this, or to change your role.");
+    expect(r.hint).toBe("A reader can only read published entries. Ask a contributor or editor there to do this, or whoever manages you (a manager or admin, or the delegate who invited you) to change your roles.");
     expect(assertStaffIn(t, "news")).toBe("editor");
   });
 
@@ -91,8 +91,12 @@ describe("an editor in one collection", () => {
   it("works in its collections only", async () => {
     await createEntry(a(), "news", { data: { title: "n" }, status: "published" });
     await expect(createEntry(a(), "columns", { data: { title: "c" } })).rejects.toMatchObject(noRole("columns"));
-    // Reads as a visitor: the published entry only, whatever it asks for.
-    expect((await listEntryRecords(a(), "columns", { status: "draft" })).items.map((e) => e.id)).toEqual([pubId]);
+    // Reads as a visitor: the published entry only; asking for drafts is refused (no role there).
+    expect((await listEntryRecords(a(), "columns", {})).items.map((e) => e.id)).toEqual([pubId]);
+    await expect(listEntryRecords(a(), "columns", { status: "draft" })).rejects.toMatchObject({
+      code: "forbidden", message: 'Drafts are not visible to you in "columns", so status=draft cannot be used',
+      hint: expect.stringMatching(/^You have no role in "columns": /),
+    });
     await expect(getEntryRecord(a(), "ledger", privId)).rejects.toMatchObject({ code: "not_found" });
     expect((await listCollections(a())).map((c) => c.name)).toEqual(["news"]);
   });
@@ -100,7 +104,7 @@ describe("an editor in one collection", () => {
   it("reads where it has no role what a visitor reads", async () => {
     await expect(getEntryRecord(a(), "columns", draftId)).rejects.toMatchObject({ code: "not_found" });
     expect((await getEntryRecord(a(), "columns", pubId)).id).toBe(pubId);
-    expect((await listEntryRecords(a(), "columns", { status: "all" })).items.map((e) => e.id)).toEqual([pubId]);
+    expect((await listEntryRecords(a(), "columns", { status: "published" })).items.map((e) => e.id)).toEqual([pubId]);
     await expect(listEntryRecords(a(), "ledger", {})).rejects.toMatchObject({ code: "not_found" });
     await expect(getCollection(a(), "ledger")).rejects.toMatchObject({ code: "not_found" });
     expect((await getCollection(a(), "columns")).name).toBe("columns");
@@ -207,7 +211,14 @@ describe("other tables of named collections", () => {
     expect((await listCollections(form)).map((c) => c.name)).toEqual((await listCollections(pub())).map((c) => c.name));
     await expect(getEntryRecord(form, "ledger", privId)).rejects.toMatchObject({ code: "not_found" });
     await expect(getCollection(form, "ledger")).rejects.toMatchObject({ code: "not_found" });
-    expect((await listEntryRecords(form, "columns", { status: "draft" })).items.map((e) => e.id)).toEqual([pubId]);
+    expect((await listEntryRecords(form, "columns", {})).items.map((e) => e.id)).toEqual([pubId]);
+    await expect(listEntryRecords(form, "columns", { status: "draft" })).rejects.toMatchObject({
+      code: "forbidden", hint: expect.stringMatching(/^You have no role in "columns": /), // a submitter in ledger only
+    });
+    await expect(listEntryRecords(form, "ledger", { status: "draft" })).rejects.toMatchObject({ code: "not_found" }); // private: the lookup comes first
+    await expect(listEntryRecords(userCtx({ columns: "submitter" }, "u_g", "g"), "columns", { status: "draft" })).rejects.toMatchObject({
+      code: "forbidden", hint: expect.stringMatching(/^A submitter key reads what a visitor reads: /),
+    });
     await expect(listTrash(form)).rejects.toMatchObject({ code: "forbidden" });
     await expect(createEntry(form, "columns", { data: {} })).rejects.toMatchObject(noRole("columns", "submitter in ledger"));
   });
@@ -221,7 +232,10 @@ describe("per collection", () => {
     const refused = await createEntry(readerEditor(), "columns", { data: { title: "c" } }).catch((e: unknown) => e as FemtoError);
     expect(refused).toMatchObject({ code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role" });
     expect((refused as FemtoError).hint).toMatch(/^Your role in "columns" is reader\. /);
-    expect((await listEntryRecords(readerEditor(), "columns", { status: "all" })).items.map((e) => e.id)).toEqual([pubId]);
+    expect((await listEntryRecords(readerEditor(), "columns", {})).items.map((e) => e.id)).toEqual([pubId]);
+    await expect(listEntryRecords(readerEditor(), "columns", { status: "all" })).rejects.toMatchObject({
+      code: "forbidden", hint: expect.stringMatching(/^Your role in "columns" is reader: /),
+    });
     expect((await listCollections(readerEditor())).map((c) => c.name)).toContain("ledger");
     expect((await getEntryRecord(readerEditor(), "ledger", privId)).id).toBe(privId);
   });
@@ -247,7 +261,7 @@ describe("per collection", () => {
     await createCollection(admin(), { name: "notes", fields: [...title, { name: "ref", type: "reference", collection: "ledger" }] });
     const note = await createEntry(admin(), "notes", { data: { title: "n", ref: privId }, status: "published" });
     const related = async (ctx: Ctx) => {
-      const page = await readCollectionEntries(ctx, "notes", { status: "all", expand: ["ref"] });
+      const page = await readCollectionEntries(ctx, "notes", { expand: ["ref"] });
       if (!("items" in page)) throw new Error("expected a list");
       return page.items.find((e) => e.id === note.id)!.data.ref;
     };
@@ -267,8 +281,9 @@ describe("per collection", () => {
     await createEntry(admin(), "stock", { data: { qty: 5 }, status: "published" });
     await createEntry(admin(), "stock", { data: { qty: 2 } });
     const t = userCtx({ "*": "reader", news: "editor" }, "u_t", "t"), r = userCtx("reader", "u_r", "r");
-    expect(await readStats(t, "stock", { fields: ["qty"], status: "all" })).toEqual(await readStats(r, "stock", { fields: ["qty"], status: "all" }));
-    expect((await readStats(t, "stock", { fields: ["qty"], status: "all" })).entries).toBe(1); // drafts are for staff
+    expect(await readStats(t, "stock", { fields: ["qty"] })).toEqual(await readStats(r, "stock", { fields: ["qty"] }));
+    expect((await readStats(t, "stock", { fields: ["qty"] })).entries).toBe(1); // drafts are for staff
+    await expect(readStats(t, "stock", { fields: ["qty"], status: "all" })).rejects.toMatchObject({ code: "forbidden" });
     expect(await readBalance(t, "stock", {})).toEqual(await readBalance(r, "stock", {}));
   });
 
@@ -301,6 +316,8 @@ describe("per collection: media, trash, log", () => {
   const at = (hoursAgo: number): Ctx => ({ ...admin(), now: () => new Date(Date.now() - hoursAgo * 3600_000) });
   const upload = async (hoursAgo: number, opts: { private?: string } = {}) =>
     (await uploadMedia(at(hoursAgo), { bytes: fixtures.png, filename: "f.png" }, opts)).id;
+  const uploadedBy = (userId: string, ...ids: string[]) =>
+    env.DB.batch(ids.map((id) => env.DB.prepare("UPDATE media SET created_by = ? WHERE id = ?").bind(userId, id)));
 
   beforeEach(async () => {
     await updateCollection(admin(), "news", { public: false });
@@ -317,7 +334,9 @@ describe("per collection: media, trash, log", () => {
 
   it('{ "*": reader, news: editor } lists media, cannot prune, has contributor rights on public media and editor rights on news files', async () => {
     const t = userCtx({ "*": "reader", news: "editor" }, "u_t", "t");
-    expect((await listMedia(t, {})).items.map((m) => m.id)).toContain(payrollFile); // reads every private collection
+    expect((await listMedia(t, {})).items.map((m) => m.id)).not.toContain(payrollFile); // a reader: no entry holds it
+    await uploadedBy("u_t", columnFile, payrollFile); // a reader opens its own uploads
+    expect((await listMedia(t, {})).items.map((m) => m.id)).toContain(payrollFile);
     const prune = await pruneMedia(t, {}).catch((e: unknown) => e as FemtoError);
     expect(prune).toMatchObject({
       code: "forbidden", message: 'Pruning media requires "*": editor, or the manager or admin role (media is shared across collections)',
@@ -331,6 +350,7 @@ describe("per collection: media, trash, log", () => {
 
   it('{ "*": editor, payroll: reader } has editor rights on public media, and prune leaves payroll files alone', async () => {
     const t = userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t");
+    await uploadedBy("u_t", payrollFile); // so it opens for t, a reader in payroll
     expect((await updateMedia(t, image, { alt: "x" })).alt).toBe("x");
     // The refusal names the role in the file's collection, not "*": editor (which this user has).
     await expect(updateMedia(t, payrollFile, { alt: "x" })).rejects.toMatchObject({
@@ -345,6 +365,17 @@ describe("per collection: media, trash, log", () => {
 
   it('{ "*": editor, payroll: reader } cannot move payroll\'s private files to the trash, with or without force; public media moves', async () => {
     const t = userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t");
+    // payrollFile has no uploader on record and no entry holds it: a reader in payroll cannot open it, so it is missing.
+    for (const ids of [[payrollFile], [oldPublic, payrollFile]]) {
+      for (const force of [false, true]) {
+        await expect(trashMediaMany(t, ids, { force })).rejects.toMatchObject({
+          code: "not_found", message: `Media not found (or already in the trash): ${payrollFile}`,
+          hint: "See the existing media with media list, or list_media over MCP; nothing was moved.",
+        });
+      }
+    }
+    // Once a published payroll entry holds it, the reader opens it, and the refusal says why it cannot move it.
+    await createEntry(admin(), "payroll", { data: { title: payrollFile }, status: "published" });
     const hint = "Leave them, or ask an editor of their collection, a manager or an admin to do this.";
     for (const ids of [[payrollFile], [oldPublic, payrollFile]]) {
       await expect(trashMediaMany(t, ids)).rejects.toMatchObject({
@@ -358,8 +389,8 @@ describe("per collection: media, trash, log", () => {
     }
     expect((await getMediaRecord(admin(), payrollFile)).id).toBe(payrollFile); // still live
     expect(await trashMediaMany(t, [oldPublic, newsFile])).toEqual({ trashed: [oldPublic, newsFile] });
-    // The plain "*": editor still moves every file, private ones included.
-    expect(await trashMediaMany(whole(), [payrollFile])).toEqual({ trashed: [payrollFile] });
+    // The plain "*": editor still moves every file, private ones included (with force: the entry above uses it).
+    expect(await trashMediaMany(whole(), [payrollFile], { force: true })).toEqual({ trashed: [payrollFile] });
   });
 
   it('usage counts entries, revisions and media only of the collections the user reads; "*": editor answers as an admin does', async () => {
@@ -377,7 +408,7 @@ describe("per collection: media, trash, log", () => {
 
   it('the trash lists entries where the user is contributor or above, and collections only through "*"', async () => {
     const n = await createEntry(admin(), "news", { data: { title: "n" } });
-    const c = await createEntry(admin(), "column", { data: { title: "c" } });
+    const c = await createEntry(admin(), "column", { data: { title: "c" }, status: "published" }); // a contributor's trash holds published entries
     await trashEntry(admin(), "news", n.id);
     await trashEntry(admin(), "column", c.id);
     await createCollection(admin(), { name: "blog", fields: title });
@@ -402,5 +433,55 @@ describe("per collection: media, trash, log", () => {
     expect(collections(b)).toContain("column");
     expect(collections(b)).toContain(null);
     for (const i of [...a, ...b]) expect([i.keyId, i.connection]).toEqual([null, null]);
+  });
+});
+
+describe("restricted collections (0.37.0)", () => {
+  const R = ["ledger"];
+
+  it("restrictedNames reads the restricted collections, live or in the trash, sorted", async () => {
+    expect(await restrictedNames(admin())).toEqual([]);
+    await createCollection(admin(), { name: "hr", public: false, restricted: true, fields: title });
+    await updateCollection(admin(), "ledger", { restricted: true });
+    expect(await restrictedNames(admin())).toEqual(["hr", "ledger"]);
+    await trashCollection(admin(), "hr");
+    expect(await restrictedNames(admin())).toEqual(["hr", "ledger"]);
+  });
+
+  it('a "*" of reader, contributor or editor does not reach a restricted collection; a named entry, a manager and an admin do', async () => {
+    const t = userCtx({ "*": "editor" }, "u_t", "t", undefined, { restricted: R });
+    expect(t.user!.roles).toEqual({ "*": "editor", ledger: "visitor" });
+    expect(t.user!.storedRoles).toEqual({ "*": "editor" });
+    expect(t.user!.hidden).toEqual(["ledger"]);
+    expect([roleIn(t, "ledger"), readRoleIn(t, "ledger"), roleIn(t, "news")]).toEqual(["public", "public", "editor"]);
+    expect(collectionsAtLeast(t, "reader")).toEqual({ all: true, except: ["ledger"] });
+    expect(publicMediaRole(t)).toBe("editor");
+    // Hidden, public or not: a write is judged by "*" as an unknown name is, and its lookup finds none.
+    expect(assertRoleIn(t, "ledger")).toBe("editor");
+    await expect(getCollection(t, "ledger")).rejects.toMatchObject({ code: "not_found" });
+    expect((await listCollections(t)).map((c) => c.name)).not.toContain("ledger");
+    await expect(createEntry(t, "ledger", { data: { title: "x" } })).rejects.toMatchObject({ code: "not_found", message: 'Collection "ledger" not found' });
+    const named = userCtx({ "*": "editor", ledger: "reader" }, "u_n", "n", undefined, { restricted: R });
+    expect([roleIn(named, "ledger"), named.user!.hidden]).toEqual(["reader", []]);
+    for (const who of ["manager", "admin"] as const) {
+      const m = userCtx(who, `u_${who}`, who, undefined, { restricted: R });
+      expect([roleIn(m, "ledger"), m.user!.hidden], who).toEqual([who, []]);
+    }
+    // A table without "*" is not expanded, and a context without a user keeps its own role.
+    expect(userCtx({ news: "editor" }, "u_a", "a", undefined, { restricted: R }).user!.roles).toEqual({ news: "editor" });
+    expect(roleIn(admin(), "ledger")).toBe("admin");
+  });
+
+  it("a child key's own table meets the user's table; it never invites", () => {
+    const c = userCtx({ "*": "editor" }, "u_c", "c", undefined, { keyRoles: { "*": "reader", news: "editor" }, canInvite: true });
+    expect(c.user!.roles).toEqual({ "*": "reader", news: "editor" });
+    expect(c.user!.storedRoles).toEqual({ "*": "editor" });
+    expect(c.user!.keyRoles).toEqual({ "*": "reader", news: "editor" });
+    expect([c.role, c.user!.role, c.user!.canInvite]).toEqual(["editor", "editor", false]);
+    const empty = userCtx({ news: "editor" }, "u_c", "c", undefined, { keyRoles: { blog: "editor" } });
+    expect([empty.user!.roles, empty.role]).toEqual([{}, "reader"]);
+    expect([roleIn(empty, "news"), roleIn(empty, "blog")]).toEqual(["public", "public"]);
+    expect(collectionsAtLeast(empty, "reader")).toEqual({ all: false, only: [] });
+    expect(publicMediaRole(empty)).toBeNull();
   });
 });

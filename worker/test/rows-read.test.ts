@@ -8,7 +8,8 @@ import { app } from "../src/index";
 import { id36, seedBigSite } from "./fixtures/big-site";
 import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
-import { seedUser, userCtx } from "./fixtures/users";
+import { seedUser, userCtx, userKey } from "./fixtures/users";
+import { bootstrapSql } from "../src/core/key-format";
 
 // Rows read (meta.rows_read) by the statements of a request on a site the size of the audit's: 3,000 entries, 1,000 media.
 // The bounds are local miniflare numbers; real D1 reads about as many or fewer.
@@ -225,7 +226,8 @@ describe("rows read by media serving", () => {
 
 // Measured locally (0.31.0): the four cases read 51, 205, 205 and 51 rows (before the scoped branches and the forced
 // unscoped walk: 94,755, 48,506, 73,006 and 51); a 100-collection scope 355 (902 with every filter), a target 10, a scope
-// on a site without public files 155.
+// on a site without public files 155. 0.37.0: a "*" read probes the collections name index once per walked row with a
+// collection (only collections that still exist count): an unscoped editor reads 102 rows for a 50-row page (51 before).
 describe("rows read by the activity log (50,000 rows)", () => {
   /**
    * A year's log in one statement, a row a minute, by share of every 1,000: 5% user, key and site rows, 1% in "small",
@@ -257,6 +259,11 @@ describe("rows read by the activity log (50,000 rows)", () => {
 
   it("a 50-row page reads under 2,000 rows in each of the four measured cases", { timeout: 60_000 }, async () => {
     await seedLog();
+    // A contributor reads a row only when its target is readable (0.37.0): every entry exists, published, and no file does.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_big', 'big', 'list', '[]', '2025-01-01', '2025-01-01')"),
+      env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) SELECT target_id, 'c_big', 'published', '{}', at, at FROM activity WHERE target_type = 'entry'"),
+    ]);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM activity").first<{ n: number }>())!.n).toBe(50_000);
     const cases: [string, Ctx, ActivityParams][] = [
       ["unscoped contributor", userCtx("contributor", "u_co", "co"), {}],
@@ -341,5 +348,94 @@ describe("rows read by the activity log (50,000 rows)", () => {
     await measure("1%, no public files", small, {}, 50);
     expect((await pageRead(small)).items.map((i) => i.id)).toEqual(await expectedIds(["small"], 50, 0));
     for (const [label, read] of Object.entries(measured)) expect(read, label).toBeLessThan(2000);
+  });
+});
+
+/**
+ * A private collection `inbox` of `entries` published entries (none holding a file), with `unheld` files private to it
+ * uploaded by someone else (the caller may not open them), 10 of the caller's own and 20 public files; the caller is
+ * `{"*": "reader", "inbox": "contributor"}`. Returns the caller's key.
+ */
+async function privateFilesSite(opts: { entries: number; unheld: number; holding?: boolean }): Promise<string> {
+  await env.DB.exec(await bootstrapSql(K, "2026-12-01T00:00:00.000Z"));
+  await env.DB.prepare("UPDATE keys SET last_used_at = ?").bind(new Date().toISOString()).run();
+  const res = await app.request("https://cms.test/api/collections", {
+    method: "POST", headers: { Authorization: `Bearer ${K}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "inbox", public: false, fields: [{ name: "title", type: "text" }, { name: "body", type: "markdown" }, { name: "file", type: "file" }] }),
+  }, env, exec());
+  expect(res.status).toBe(201);
+  const cid = (await env.DB.prepare("SELECT id FROM collections WHERE name = 'inbox'").first<{ id: string }>())!.id;
+  const body = "A line of text that an inbox entry holds, with no file in it. ".repeat(8);
+  const entries = Array.from({ length: opts.entries }, (_, i) => ({
+    id: id36("e", i), data: JSON.stringify({ title: `t${i}`, body, ...(opts.holding && i < opts.unheld ? { file: id36("m", i) } : {}) }),
+  }));
+  for (let i = 0; i < entries.length; i += 100) {
+    await env.DB.prepare(
+      "INSERT INTO entries (id, collection_id, status, data, created_at, updated_at, published_at, created_by) " +
+        "SELECT json_extract(value, '$.id'), ?, 'published', json_extract(value, '$.data'), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 'u_owner' FROM json_each(?)",
+    ).bind(cid, JSON.stringify(entries.slice(i, i + 100))).run();
+  }
+  const media = [
+    ...Array.from({ length: opts.unheld }, (_, i) => ({ id: id36("m", i), collection: "inbox", by: "u_other" })),
+    ...Array.from({ length: 10 }, (_, i) => ({ id: id36("m", 5000 + i), collection: "inbox", by: "u_con" })),
+    ...Array.from({ length: 20 }, (_, i) => ({ id: id36("m", 9000 + i), collection: null, by: "u_owner" })),
+  ].map((m, i) => ({ ...m, created: new Date(Date.UTC(2026, 0, 1) + i * 3_600_000).toISOString() }));
+  for (let i = 0; i < media.length; i += 100) {
+    await env.DB.prepare(
+      "INSERT INTO media (id, filename, mime_type, size, alt, created_at, collection, created_by) " +
+        "SELECT json_extract(value, '$.id'), 'f.pdf', 'application/pdf', 10, '', json_extract(value, '$.created'), json_extract(value, '$.collection'), json_extract(value, '$.by') FROM json_each(?)",
+    ).bind(JSON.stringify(media.slice(i, i + 100))).run();
+  }
+  return userKey({ "*": "reader", inbox: "contributor" }, "con", "u_con");
+}
+
+// Measured locally (0.37.0 acceptance fix), a page of 100 files with `unheld` files private to inbox that the caller may not
+// open: 300 entries and 28 files 8,492 rows before (the collection's entries scanned once per such file), 405 after (the
+// held list made once per statement, heldOnce); 300 and 100: 30,236 before, 549 after; 1,000 and 100: 100,236 before,
+// 1,249 after. The log page (50 rows, a media.upload row per file): 8,639, 39,120 and 229,153 before; 552, 1,005 and 2,038
+// after. A reader's page of 100 entries, each holding a private file: 5,451 before (heldBy tried before the shown entries'
+// own list), 400 after.
+describe("rows read where many private files are checked (0.37.0)", () => {
+  const read = (m: ReturnType<typeof rowsDb>, part: string) => m.trips.flat().filter((s) => s.sql.includes(part)).reduce((n, s) => n + s.read, 0);
+  const as = async (key: string, path: string) => {
+    const m = rowsDb(env.DB);
+    const res = await app.request(`https://cms.test${path}`, { headers: { Authorization: `Bearer ${key}` } }, { ...env, DB: m.db }, exec());
+    expect(res.status).toBe(200);
+    return { m, body: (await res.json()) as { items: { data: { file?: { url?: string } } }[] } };
+  };
+
+  it("a contributor's media list reads the collection's entries once, not once per file it may not open", { timeout: 60_000 }, async () => {
+    const key = await privateFilesSite({ entries: 1000, unheld: 100 });
+    const { m, body } = await as(key, "/api/media?limit=100");
+    expect(body.items).toHaveLength(30); // its own 10 and the 20 public files
+    expect(read(m, "FROM media m"), JSON.stringify(m.trips)).toBeLessThanOrEqual(1_500);
+  });
+
+  it("the same list where published entries hold those files: each entry once, each id in it looked up once", { timeout: 60_000 }, async () => {
+    const key = await privateFilesSite({ entries: 1000, unheld: 100, holding: true });
+    const { m, body } = await as(key, "/api/media?limit=100&total=1");
+    expect(body.items).toHaveLength(100);
+    expect((body as unknown as { total: number }).total).toBe(130); // every file opens: 100 held, its own 10, 20 public
+    // The page and the count each make the held list once (measured 1,517 and 1,546).
+    expect(read(m, "FROM media m"), JSON.stringify(m.trips.flat().map((t) => t.read))).toBeLessThanOrEqual(3_400);
+  });
+
+  it("a contributor's log page reads the collection's entries once, not once per file row", { timeout: 60_000 }, async () => {
+    const key = await privateFilesSite({ entries: 1000, unheld: 100 });
+    await env.DB.prepare(
+      "INSERT INTO activity (at, user_id, user_name, action, target_type, target_id, collection, label) " +
+        "SELECT created_at, created_by, 'x', 'media.upload', 'media', id, collection, id FROM media ORDER BY created_at",
+    ).run();
+    const { m, body } = await as(key, "/api/activity?limit=50");
+    expect((body.items as unknown as { targetType: string }[]).filter((r) => r.targetType === "media")).toHaveLength(30); // its own 10, the 20 public
+    expect(read(m, "FROM activity"), JSON.stringify(m.trips)).toBeLessThanOrEqual(2_500);
+  });
+
+  it("a reader's page of entries holding private files opens them from the page, without a scan per file", { timeout: 60_000 }, async () => {
+    await privateFilesSite({ entries: 1000, unheld: 100, holding: true });
+    const reader = await userKey({ "*": "reader" }, "rea", "u_rea");
+    const { m, body } = await as(reader, "/api/inbox?limit=100");
+    expect(body.items.filter((e) => e.data.file?.url)).toHaveLength(100);
+    expect(read(m, "FROM media m"), JSON.stringify(m.trips)).toBeLessThanOrEqual(500);
   });
 });

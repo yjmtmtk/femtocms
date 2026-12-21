@@ -285,15 +285,17 @@ describe("batch writes", () => {
     const live = await create({ title: "Live" }, { status: "published" });
     expect((await ok(await batch(contributor, [{ id: own.id, data: { price: 1 } }, { slug: "c-new", create: true, data: { title: "C" } }])))
       .items.map((i: { result: string }) => i.result)).toEqual(["updated", "created"]);
-    for (const item of [
-      { id: other.id, data: { price: 1 } }, { id: live.id, data: { price: 1 } }, { id: own.id, status: "published" },
-      { slug: "c-pub", create: true, data: { title: "P" }, status: "published" },
-    ]) {
+    // Another's draft is not there for a contributor (that item's not_found); the rest are refused.
+    for (const [item, code] of [
+      [{ id: other.id, data: { price: 1 } }, "not_found"], [{ id: live.id, data: { price: 1 } }, "forbidden"],
+      [{ id: own.id, status: "published" }, "forbidden"],
+      [{ slug: "c-pub", create: true, data: { title: "P" }, status: "published" }, "forbidden"],
+    ] as const) {
       const before = await snapshot();
       const res = await batch(contributor, [{ slug: "c-other", create: true, data: { title: "O" } }, item]);
       expect(res.status, JSON.stringify(item)).toBe(422);
       const { error } = await json(res);
-      expect(error.items).toEqual([expect.objectContaining({ index: 1, code: "forbidden" })]);
+      expect(error.items).toEqual([expect.objectContaining({ index: 1, code })]);
       expect(await snapshot()).toEqual(before);
     }
     // The batch itself: readers 403, the public 401, before the collection is named.
@@ -484,6 +486,10 @@ describe("batch writes", () => {
     expect(out.warnings).toEqual([
       `items[1] (p-2001): data.maker points at ${draftMaker}, which the public cannot see (draft), so public pages show nothing for it.`,
     ]);
+    // A collection that is not public never warns.
+    await ok(await send(admin, "POST", "/api/collections", { name: "inside", public: false, fields: [{ name: "title", type: "text" }, { name: "maker", type: "reference", collection: "makers" }] }));
+    const quiet = await ok(await send(admin, "POST", "/api/inside/batch", { items: [{ slug: "i-1", create: true, data: { title: "1", maker: draftMaker }, status: "published" }] }));
+    expect(quiet.warnings).toEqual([]);
     const missing = (await json(await batch(admin, [{ slug: "p-3", create: true, data: { title: "3", maker: "e_000000000000" } }]))).error;
     expect(missing.items[0].issues[0]).toMatchObject({ path: "data.maker", message: "referenced entry not found (missing or in trash)" });
     // A reference to an entry the same batch publishes does not warn.

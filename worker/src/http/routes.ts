@@ -42,7 +42,7 @@ import { capsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
 import { ROLES_MOVED_HINT } from "../core/roles";
 import { consumeWrites } from "../core/limits";
-import { TICKET_RE } from "../core/key-format";
+import { KEY_ROLES_HINT, TICKET_RE } from "../core/key-format";
 import { callerCtx, ctxOf, waitUntilOf, type AuthEnv } from "./auth";
 import { withPublicCache } from "./cache";
 import { errorResponse } from "./errors";
@@ -402,7 +402,8 @@ api.post("/users/:user/keys", async (c) => {
   const ctx = await ctxOf(c);
   requirePeopleCaller(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
-  assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"]);
+  // roles narrow only a child key (POST /api/keys): here it is an unknown property, with a hint that says where it goes.
+  assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"], "roles" in body ? KEY_ROLES_HINT : undefined);
   assertOptionalBoolean(body.replace, "replace");
   const { replace, label, expiresAt, limits, where, invitation } = body;
   return c.json(await createKey(ctx, c.req.param("user"), { replace, label, expiresAt, limits, where, invitation }), 201);
@@ -442,13 +443,13 @@ api.post("/keys/rotate", async (c) => {
   return c.json(rotated);
 });
 
-// A child key of the caller's own key, for an app or a script: shares its limits, ends no later, may carry a narrower rule of its own. The role
+// A child key of the caller's own key, for an app or a script: shares its limits, ends no later, may carry a narrower rule and table of its own. The role
 // checks come before the body, so a caller who may not always gets 403. A counted write.
 api.post("/keys", async (c) => {
   const ctx = await ctxOf(c);
   requireChildKeyMaker(ctx);
   const body = await jsonObject(c);
-  assertKnownKeys(body, ["label", "expiresAt", "where", "limits"]); // limits is taken only to be refused with its own text
+  assertKnownKeys(body, ["label", "expiresAt", "where", "limits", "roles"]); // limits is taken only to be refused with its own text
   const created = await createChildKey(ctx, body);
   c.header("Cache-Control", "no-store"); // the answer holds a key
   return c.json(created, 201);
@@ -495,7 +496,7 @@ api.post("/import", async (c) => {
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
 api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c))));
 
-// --- activity log (staff; rows by role) ----------------------------------------------------------
+// --- activity log (every key but a submitter's; rows by role) ----------------------------------------------------------
 
 api.get("/activity", async (c) => {
   const ctx = await ctxOf(c);

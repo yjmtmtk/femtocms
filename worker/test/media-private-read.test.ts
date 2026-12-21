@@ -97,9 +97,10 @@ describe("private files in answers", () => {
     const imageOf = async (k?: string) => (await json(await api("GET", `/api/news/${s.hidden}`, { key: k }))).data.image;
     expect(await imageOf()).toBeNull();
     expect(await imageOf(await key("rui"))).toBeNull(); // quotes only: news reads as a visitor
-    for (const k of ["ria", "sae"]) { // unscoped, and scoped to applications: a key opens by the file's collection
-      expect(await imageOf(await key(k))).toMatchObject({ id: s.photo, private: "applications", url: expect.stringContaining("sig=") });
-    }
+    // A reader of applications: no applications entry holds photo (news cannot hold it for anyone), so it stays missing.
+    expect(await imageOf(await key("ria"))).toBeNull();
+    // An editor of applications opens every file of it, whatever entry shows it.
+    expect(await imageOf(await key("sae"))).toMatchObject({ id: s.photo, private: "applications", url: expect.stringContaining("sig=") });
     expect((await imageOf(K)).url).toContain("sig=");
     // In a `multiple` field the file is removed, in a list item it reads null.
     for (const k of [undefined, await key("rui")]) {

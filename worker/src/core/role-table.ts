@@ -2,10 +2,16 @@
 // collection plus "*" for every other collection. In a collection no entry gives a role (or an entry of `visitor`), the user
 // reads what a visitor reads and every write is refused. A context without a user (internal: cron, preview, render) has its own
 // role in every collection. Every read-visibility check asks readRoleIn, every write asks assertRoleIn before its role check,
-// and every SQL filter by collection comes from collectionsAtLeast.
-import type { Ctx } from "./context";
+// and every SQL filter by collection comes from collectionsAtLeast. A user's table here is the effective one (0.37.0): expanded
+// at authentication so a "*" of reader, contributor or editor reaches no restricted collection the table does not name, and met
+// with the calling key's own table. A restricted collection that neither table names stays hidden from the caller: a write or
+// a staff read naming it answers as for an unknown name (a public one included: visitors still read it), and no "Your roles"
+// line names it.
+import type { CallerUser, Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { canPublish, describeRoles, publicMediaRoleOf, roleOf, roleRank, type Role } from "./roles";
+import type { Viewer } from "./query";
+import type { Status } from "./types";
+import { canPublish, describeRoles, expandTable, publicMediaRoleOf, roleOf, roleRank, type Role, type RoleTable } from "./roles";
 
 /** The caller's role in `collection`: its table's entry, else `"*"`; "public" for no entry or `visitor`. Without a user, `ctx.role`. */
 export function roleIn(ctx: Ctx, collection: string): Role {
@@ -18,12 +24,98 @@ export function readRoleIn(ctx: Ctx, collection: string): Role {
   return role === "submitter" ? "public" : role;
 }
 
-/** A user's write where the table gives no role is `forbidden`, before anything is said about the collection (the name as sent). */
-export function assertRoleIn(ctx: Ctx, collection: string): void {
-  if (!ctx.user || roleIn(ctx, collection) !== "public") return;
-  throw new FemtoError("forbidden", `This key has no role in "${collection}"`, {
-    hint: `Your roles: ${describeRoles(ctx.user.roles)}. Ask a manager or admin to give you a role in "${collection}".`,
+/** Whose drafts the caller reads in `collection`: an editor or above (or an internal context of that role) all, a contributor its own, anyone else none. */
+export function seesDraftsOf(ctx: Ctx, collection: string): "all" | "own" | "none" {
+  const role = readRoleIn(ctx, collection);
+  return canPublish(role) ? "all" : role === "contributor" ? "own" : "none";
+}
+
+/**
+ * Whether a caller that sees the drafts `drafts` says reads an entry with these facts (the drafts rule of canRead and of
+ * holderReadable). The same contributor rule (published, or created by the caller) is also written in SQL, four times:
+ * visibleWhere (query.ts), mediaOpenSql's heldBy (media-access.ts), listTrash (trash.ts) and the activity band
+ * (activity.ts). A change to the rule changes all five.
+ */
+export function readsDraftOf(drafts: "all" | "own" | "none", userId: string | undefined, row: { status: Status; createdBy: string | null }): boolean {
+  return drafts === "all" || (drafts === "own" && (row.status === "published" || (row.createdBy !== null && row.createdBy === userId)));
+}
+
+/**
+ * Whether the caller may be told of an entry in `collection` (live or trashed): an editor or above any, a contributor a
+ * published one or its own draft, anyone else (a reader, a submitter) none. What a conflict or a refusal may name.
+ */
+export function holderReadable(ctx: Ctx, collection: string): (holder: { status: Status; createdBy: string | null }) => boolean {
+  const drafts = seesDraftsOf(ctx, collection);
+  return (holder) => readsDraftOf(drafts, ctx.user?.id, holder);
+}
+
+/** The caller as the reader of `collection`, for the list filters (visibleWhere). */
+export function viewerIn(ctx: Ctx, collection: string): Viewer {
+  return { role: readRoleIn(ctx, collection), userId: ctx.user?.id ?? null };
+}
+
+/** The caller's effective table without its hidden names: what a "Your roles" line describes. */
+export function shownRoles(user: CallerUser): RoleTable {
+  return Object.fromEntries(Object.entries(user.roles).filter(([k]) => !user.hidden.includes(k)));
+}
+
+/**
+ * Whether a write or a staff read naming `collection` answers the caller as for an unknown name: it is hidden from the caller
+ * (CallerUser.hidden). A public one too (owner decision: hide): visitors read it, so reads by visitor rights still find it
+ * (readableBy), but a write names it as a collection that does not exist.
+ */
+export function readsAsUnknown(ctx: Ctx, collection: string): boolean {
+  return ctx.user?.hidden.includes(collection) ?? false;
+}
+
+/**
+ * The collection a lookup found for the caller (null: none): a hidden one is none, as for an unknown name. Every lookup a
+ * write or a staff read goes through passes its result here, so a hidden name runs the unknown name's flow.
+ */
+export function foundBy<C>(ctx: Ctx, collection: string, c: C | null): C | null {
+  return c && readsAsUnknown(ctx, collection) ? null : c;
+}
+
+/** The collection a read found (null: none): foundBy, except that a hidden public one is found (visitors read it). */
+export function readableBy<C extends { public: boolean }>(ctx: Ctx, collection: string, c: C | null): C | null {
+  return c && c.public ? c : foundBy(ctx, collection, c);
+}
+
+/** The role a write in `collection` is judged by: roleIn, or for a name that reads as unknown, the role "*" gives every unknown name. */
+export function writeRoleIn(ctx: Ctx, collection: string): Role {
+  return readsAsUnknown(ctx, collection) ? roleOf(ctx.user!.roles, "*") : roleIn(ctx, collection);
+}
+
+/**
+ * A user's write where the table gives no role is `forbidden`, before anything is said about the collection (the name as sent).
+ * The hint names the cause: the key's own table when the user's own (expanded) table reaches the collection; else the
+ * caller's roles (shownRoles). A name that reads as unknown is judged by the role of "*" (writeRoleIn), as an unknown name
+ * is: the checks that follow and the lookup (foundBy) answer as for one. Returns the role the write is judged by.
+ */
+export function assertRoleIn(ctx: Ctx, collection: string): Role {
+  const role = writeRoleIn(ctx, collection);
+  if (!ctx.user || role !== "public") return role;
+  const u = ctx.user, c = collection;
+  const unknown = readsAsUnknown(ctx, c);
+  const keyCaused = u.keyRoles !== null && roleOf(expandTable(u.storedRoles, u.restricted), unknown ? "*" : c) !== "public";
+  throw new FemtoError("forbidden", `This key has no role in "${c}"`, {
+    hint: keyCaused
+      ? `This key's own table (${describeRoles(u.keyRoles!)}) gives no role in "${c}", though your roles do: use another key, or make a child key whose roles name "${c}".`
+      : `Your roles: ${describeRoles(shownRoles(u))}. Ask a manager or admin to give you a role in "${c}".`,
   });
+}
+
+/**
+ * The rows of every restricted collection, live or in the trash (the partial index collections_restricted): one predicate
+ * for the authentication statement (keyStatement) and restrictedNames. A trashed one stays restricted, so the trash list,
+ * its entries and the log stay closed to "*" while it is there, and it comes back hidden.
+ */
+export const RESTRICTED_FROM = "FROM collections WHERE restricted = 1";
+
+/** The restricted collections (RESTRICTED_FROM), names sorted: a fresh read, for tables that are not the caller's (the caller's was expanded at authentication). */
+export async function restrictedNames(ctx: Ctx): Promise<string[]> {
+  const { results } = await ctx.db.prepare(`SELECT name ${RESTRICTED_FROM} ORDER BY name`).all<{ name: string }>();
+  return results.map((r) => r.name);
 }
 
 /** The collections where the caller's role is at least `min`: every one but `except` (names sorted), or `only` those. */

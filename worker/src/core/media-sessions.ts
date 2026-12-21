@@ -2,8 +2,9 @@
 // complete and abort. The stored object becomes an item through media-upload.ts (finish); expired sessions are cleaned by
 // media-delete.ts (cleanExpiredUploads).
 import { assertStaff, assertStaffIn } from "./access";
+import { readsAsUnknown } from "./role-table";
 import type { Ctx } from "./context";
-import { FemtoError, invalid } from "./errors";
+import { collectionNotFound, FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
 import { altOnReplace, changeableMedia, cleanFile, r2Key, versionKey } from "./media";
 import { cleanExpiredUploads } from "./media-delete";
@@ -189,7 +190,11 @@ export async function completeUpload(ctx: Ctx, uploadId: string): Promise<Stored
   }
   // Checked again, as at the start: the caller's rights on the item (its role in the item's collection), or the site's emptiness, may have changed since.
   if (row.purpose === "replace") await changeableMedia(ctx, row.media_id);
-  if (row.purpose === "new" && row.collection !== null) assertStaffIn(ctx, row.collection);
+  if (row.purpose === "new" && row.collection !== null) {
+    // Hidden since the session began (restricted meanwhile): missing, as an unknown collection is.
+    if (readsAsUnknown(ctx, row.collection)) throw collectionNotFound(row.collection);
+    assertStaffIn(ctx, row.collection);
+  }
   if (row.purpose === "import") {
     requireTransferCaller(ctx);
     await assertEmptySite(ctx);

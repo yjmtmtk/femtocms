@@ -5,6 +5,8 @@ import { createCtx, type Ctx } from "../src/core/context";
 import { balanceAssertion, groupSumsSql, type Ledger, ledgerPageSql, wholeLedgerAssertion } from "../src/core/balance";
 import { batchUniqueSql } from "../src/core/batch";
 import { indexDdl } from "../src/core/indexes";
+import { keyStatement } from "../src/core/key-auth";
+import { mediaOpenSql } from "../src/core/media-access";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
@@ -43,6 +45,13 @@ beforeEach(async () => {
 });
 
 describe("query plans", () => {
+  it("the key statement reads only the restricted collections, through collections_restricted", async () => {
+    const sql = (keyStatement(env.DB, "h") as unknown as { statement: string }).statement;
+    expect(sql).toContain("FROM collections WHERE restricted = 1)");
+    const p = await planOf(sql, ["h"]);
+    expect(p).toMatch(/SCAN collections USING (COVERING )?INDEX collections_restricted$/m);
+  });
+
   it("the batch's unique check uses entries_unique_<f>", async () => {
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))").run();
     const p = await planOf(batchUniqueSql("sku"), [CID, JSON.stringify(["A-1", "B-2", 3])]);
@@ -151,6 +160,23 @@ describe("query plans", () => {
     expect(trash).toMatch(/USING INDEX media_trashed/);
   });
 
+  it("a contributor's media list makes the held list once (a list subquery, not a correlated one) and still walks media_recent", async () => {
+    const ctx = userCtx({ "*": "reader", posts: "contributor" }, "u_c", "c");
+    const open = mediaOpenSql(ctx, { many: true });
+    const p = await planOf(
+      `SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 11 OFFSET 0`, open.binds,
+    );
+    expect(p).toMatch(/SCAN m USING INDEX media_recent/);
+    expect(p).not.toMatch(/TEMP B-TREE|CORRELATED LIST/);
+    // The held list: collections, their entries (an index search), the items of each, then the media row by its id.
+    expect(p).toMatch(/SEARCH c USING INDEX sqlite_autoindex_collections_2 \(name=\?\)\n(.*\n)*SEARCH e USING INDEX entries_\w+ \(collection_id=\? AND deleted_at=\?\)\n(.*\n)*SCAN j VIRTUAL TABLE INDEX \d+:\n(.*\n)*SEARCH m2 USING INDEX sqlite_autoindex_media_1 \(id=\?\)/);
+    expect(p).toMatch(/SEARCH m3 USING INDEX media_collection/);
+    expect(p).toMatch(/CORRELATED SCALAR SUBQUERY \d+\nSEARCH m4 USING INDEX media_collection \(collection=\?\)/); // an entry past HELD_SPLIT_MAX only
+    // One file (no `many`): heldBy, the per-row scan of the file's collection.
+    const one = mediaOpenSql(ctx);
+    expect(await planOf(`SELECT m.* FROM media m WHERE m.id = ? AND ${one.sql}`, ["m_000000000001", ...one.binds])).toMatch(/CORRELATED SCALAR SUBQUERY/);
+  });
+
   it("the signature's parts are index reads", async () => {
     const updated = await planOf("SELECT MAX(updated_at) FROM entries WHERE collection_id = ?", [CID]);
     expect(updated).toMatch(/USING COVERING INDEX entries_updated/);
@@ -195,19 +221,22 @@ describe("query plans", () => {
 
   it("the page statement is 0.18's", async () => {
     const collection: Collection = {
-      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null,
+      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
       fields: [{ name: "title", type: "text" }, { name: "category", type: "text" }], createdAt: NOW, updatedAt: NOW,
     };
-    const cases: [string, "public" | "admin", Parameters<typeof buildListQuery>[1], string, boolean][] = [
+    const cases: [string, "public" | "admin" | "contributor", Parameters<typeof buildListQuery>[1], string, boolean][] = [
       ["public default", "public", {}, "entries_recent", false],
       ["public sort=-publishedAt", "public", { sort: "-publishedAt" }, "entries_status", false],
       ["staff drafts", "admin", { status: "draft" }, "entries_status \\(collection_id=\\? AND deleted_at=\\? AND status=\\?\\)", true],
+      // A contributor's drafts are its own: the same index, its creator checked on the few drafts it finds.
+      ["contributor drafts", "contributor", { status: "draft" }, "entries_status \\(collection_id=\\? AND deleted_at=\\? AND status=\\?\\)", true],
+      ["contributor all", "contributor", { status: "all" }, "entries_recent", false],
       ["public filtered", "public", { filter: { category: "x" } }, "entries_recent", false],
     ];
     for (const [label, role, params, index, sorts] of cases) {
       for (const limit of [10, 1000]) {
         for (const fields of [undefined, ["title"]]) {
-          const q = buildListQuery(collection, { ...params, limit, fields }, role, NOW, 1000);
+          const q = buildListQuery(collection, { ...params, limit, fields }, { role, userId: role === "contributor" ? "u_co" : null }, NOW, 1000);
           const p = await planOf(q.sql, q.binds);
           expect(p, `${label} ${limit} ${fields}\n${p}`).toMatch(new RegExp(`USING INDEX ${index}`));
           // Drafts in the default order are sorted on purpose (only the few drafts are read), as before.
@@ -220,11 +249,11 @@ describe("query plans", () => {
 
   it("buildListQuery output plans like the pins", async () => {
     const collection: Collection = {
-      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null, fields: [],
+      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, restricted: false, href: null, fields: [],
       createdAt: NOW, updatedAt: NOW,
     };
     const plan = async (params: Parameters<typeof buildListQuery>[1], role: "public" | "admin") => {
-      const q = buildListQuery(collection, params, role, NOW, 100);
+      const q = buildListQuery(collection, params, { role, userId: null }, NOW, 100);
       return planOf(q.sql, q.binds);
     };
     const cases: [string, string, "public" | "admin", Parameters<typeof buildListQuery>[1]][] = [
@@ -287,6 +316,8 @@ describe("activity log plans", () => {
     const all = await activityPlan(contributor());
     expect(all).toMatch(/SCAN a USING INDEX activity_at/);
     expect(all).not.toMatch(/activity_target|TEMP B-TREE/);
+    // "*" reaches only collections that still exist: one probe of the collections name index per row (0.37.0).
+    expect(all).toMatch(/SEARCH c USING COVERING INDEX sqlite_autoindex_collections_\d \(name=\?\)/);
     expect(await activityPlan(contributor(), { since: "2026-12-01" })).toMatch(/SEARCH a USING INDEX activity_at \(at>\?\)/);
     const collection = await activityPlan(contributor(), { collection: "news" });
     expect(collection).toMatch(/SEARCH a USING INDEX activity_collection \(collection=\?\)/);
@@ -294,13 +325,16 @@ describe("activity log plans", () => {
     expect(await activityPlan(contributor(), { target: "e_1" })).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
   });
 
-  it("a scoped editor reads one bounded branch per collection on activity_collection and one on activity_public_media", async () => {
+  it("a scoped editor reads one bounded branch per collection on activity_collection, one on activity_public_media and its own rows on activity_target", async () => {
     for (const ctx of [scoped("news"), scoped("news", "events", "a", "b", "c", "d", "e")]) {
       const p = await activityPlan(ctx);
       const n = Object.keys(ctx.user!.roles).length;
       expect(p.match(/SEARCH a USING INDEX activity_collection \(collection=\?\)/g), p).toHaveLength(n);
       expect(p.match(/SCAN a USING INDEX activity_public_media/g), p).toHaveLength(1);
-      expect(p, p).not.toMatch(/activity_target|activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)/);
+      // The own rows: its keys' rows and its user's rows, two searches of activity_target.
+      expect(p, p).toMatch(/MULTI-INDEX OR/);
+      expect(p.match(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/g), p).toHaveLength(2);
+      expect(p, p).not.toMatch(/activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)/);
       expect(p, p).toMatch(/SEARCH a USING INTEGER PRIMARY KEY \(rowid=\?\)/); // the page's rows, by id
     }
     // since narrows every branch; a collection filter drops the public files' branch; a target filter is one search of activity_target.
@@ -309,10 +343,29 @@ describe("activity log plans", () => {
     expect(since).toMatch(/SEARCH a USING INDEX activity_public_media \(at>\?\)/);
     const collection = await activityPlan(scoped("news", "events"), { collection: "news" });
     expect(collection).not.toMatch(/activity_public_media/);
-    expect(collection.match(/SEARCH a USING INDEX activity_collection/g)).toHaveLength(2);
+    // Its two collections, and the own rows' branch, which the filter also narrows by that index (own rows have no collection).
+    expect(collection.match(/SEARCH a USING INDEX activity_collection/g)).toHaveLength(3);
     const target = await activityPlan(scoped("news"), { target: "e_1" });
     expect(target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
     expect(target).not.toMatch(/activity_collection|activity_at\b/);
+  });
+
+  it("a contributor's band branch searches activity_collection bounded, and looks each row up once by id for the band's rule", async () => {
+    const ctx = userCtx({ news: "editor", inbox: "contributor" }, "u_co", "co");
+    const p = await activityPlan(ctx);
+    expect(p.match(/SEARCH a USING INDEX activity_collection \(collection=\?\)/g), p).toHaveLength(2);
+    expect(p, p).toMatch(/CORRELATED SCALAR SUBQUERY[\s\S]*SEARCH a USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+    expect(p, p).not.toMatch(/activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)|MATERIALIZE seen/);
+  });
+
+  it("a reader reads its own rows on activity_target, never walking the log", async () => {
+    const reader = userCtx("reader", "u_r", "r");
+    const p = await activityPlan(reader);
+    expect(p.match(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/g), p).toHaveLength(2);
+    expect(p, p).not.toMatch(/activity_at\b|activity_collection|activity_public_media|SCAN a\b/);
+    const target = await activityPlan(reader, { target: "k_1" });
+    expect(target, target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
+    expect(target, target).not.toMatch(/SCAN a\b/);
   });
 
   it("a manager's collection filter searches activity_collection without sorting", async () => {

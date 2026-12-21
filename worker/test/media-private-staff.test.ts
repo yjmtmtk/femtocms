@@ -1,6 +1,7 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listActivity } from "../src/core/activity";
+import { createEntry } from "../src/core/entries";
 import { createKey } from "../src/core/keys";
 import { getMediaRecord, listMedia } from "../src/core/media";
 import { findOpenMedia } from "../src/core/media-access";
@@ -32,7 +33,8 @@ describe("staff paths for a scoped editor", () => {
     expect((await listMedia(ctxOf("sae"), { limit: 2 })).hasMore).toBe(true);
     expect((await listMedia(ctxOf("sae"), {})).items.map(idOf).sort()).toEqual([s.cv, s.photo, s.pub].sort());
     expect((await listMedia(owner(), { total: true })).total).toBe(4);
-    expect((await listMedia(ctxOf("hanako"), { total: true })).total).toBe(4);
+    // A contributor: public files and those a published entry holds (the quote's pdf), not a draft's or an unheld one.
+    expect((await listMedia(ctxOf("hanako"), {})).items.map(idOf).sort()).toEqual([s.pub, s.quotePdf].sort());
   });
 
   it("an upload no longer opens for its uploader outside the collections it reads", async () => {
@@ -196,10 +198,11 @@ describe("staff paths for a scoped editor", () => {
     expect((await api("POST", `/api/trash/${gone}/restore`, { key: K })).status).toBe(200);
   });
 
-  it("unscoped staff opens every file, and a scoped editor lists every file of its collection", async () => {
+  it("a contributor opens what a published entry holds, and a scoped editor lists every file of its collection", async () => {
     const s = await privateSite();
-    // A contributor is unscoped staff: it opens every file.
-    expect((await listVersions(ctxOf("hanako"), s.photo))[0]!.url).toContain("sig=");
+    // A contributor opens the file of a published entry, not one that no entry holds.
+    expect((await listVersions(ctxOf("hanako"), s.quotePdf))[0]!.url).toContain("sig=");
+    await expect(listVersions(ctxOf("hanako"), s.photo)).rejects.toMatchObject({ code: "not_found" });
     // A scoped editor lists the file of its collection though no entry holds it.
     expect((await listMedia(ctxOf("sae"), {})).items.map(idOf)).toContain(s.photo);
   });
@@ -238,7 +241,7 @@ describe("making a file public", () => {
         'POST /api/media/<id>/copy {"private": "<collection>"} (femtocms media copy <id> --private <collection>), then delete the old one for good if it must go.',
     );
     // A contributor may not make a file public (a scoped editor may, for its collections: media-private-rights.test.ts).
-    expect((await api("PATCH", `/api/media/${s.cv}`, { key: await key("hanako"), body: { private: false } })).status).toBe(403);
+    expect((await api("PATCH", `/api/media/${s.quotePdf}`, { key: await key("hanako"), body: { private: false } })).status).toBe(403);
   });
 
   it("refuses a property it does not take, naming it, and changes nothing", async () => {
@@ -380,6 +383,7 @@ describe("copying", () => {
   // Copying a private file into public media needs the rights of making it public in place (an editor's rights on it).
   it("a contributor may not copy a private file it opens into public media (403 with a hint), but may copy it into another collection", async () => {
     const s = await privateSite();
+    await createEntry(owner(), "applications", { data: { name: "B", photos: [s.photo] }, status: "published" }); // so contributors open it
     await seedUser("u_kei", "kei", "contributor", { collections: ["applications", "staff"] });
     for (const k of [await key("hanako"), (await createKey(ctxOf("owner"), "u_kei")).key]) {
       const before = await snapshot();

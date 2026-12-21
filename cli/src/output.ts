@@ -19,14 +19,19 @@ export function print(result: unknown, opts: { json: boolean; human?: (r: unknow
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** What the CLI says for `401 Invalid API key`, in place of the server's hint (which is about the Authorization header). */
+const INVALID_KEY_HINT =
+  "Check that you copied the whole key (fcms_ and 32 letters and digits). A revoked key cannot be used: ask whoever gave it to you for a new invitation.";
+
 export function printError(err: unknown, opts: { json: boolean }): never {
   const message = err instanceof Error ? err.message : String(err);
   const api = err instanceof ApiError ? err : undefined;
+  const hint = api?.status === 401 && api.message === "Invalid API key" ? INVALID_KEY_HINT : api?.hint;
 
   if (opts.json) {
     const error: Record<string, unknown> = { code: api?.code ?? "cli_error", message };
     if (api?.issues) error.issues = api.issues;
-    if (api?.hint) error.hint = api.hint;
+    if (hint) error.hint = hint;
     if (api?.items) error.items = api.items;
     Object.assign(error, api?.extra ?? {});
     process.stderr.write(JSON.stringify({ error }, null, 2) + "\n");
@@ -36,7 +41,7 @@ export function printError(err: unknown, opts: { json: boolean }): never {
       lines.push(`  ${i.path}: ${i.message}${i.expected ? ` (expected: ${i.expected})` : ""}`);
     }
     lines.push(...(api?.details ?? []));
-    if (api?.hint) lines.push(`Hint: ${api.hint}`);
+    if (hint) lines.push(`Hint: ${hint}`);
     process.stderr.write(lines.join("\n") + "\n");
   }
   return exit(api ? 1 : 2);

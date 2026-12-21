@@ -1,8 +1,8 @@
 // Pure module: the CLI and the Worker import this. No Env / D1 / Ctx / cloudflare:* imports, no Node APIs.
 import { describeRoles, topRole, type RoleTable, type UserRole } from "./roles";
 
-/** Readers and submitters cannot use MCP, so they get no handover message: the line is that of the strongest role of the rest. */
-type HandoverRole = Exclude<UserRole, "reader" | "submitter">;
+/** A submitter gets a key, not an invitation: the line is that of the strongest role of the rest. */
+type HandoverRole = Exclude<UserRole, "submitter">;
 
 export interface HandoverInput {
   siteName: string;
@@ -14,7 +14,7 @@ export interface HandoverInput {
   until: string;
   /** The name of the person the invitation is for, printed as stored. */
   userName: string;
-  /** The person's role table; its strongest role is not reader or submitter (the caller refuses those first). */
+  /** The person's role table; its strongest role is not submitter (the caller refuses that first). */
   roles: RoleTable;
   /** This package's version: it selects the docs the receiving AI reads. */
   version: string;
@@ -27,6 +27,7 @@ export const KEY_STORAGE_LINE =
   "Keep keys in the CLI profile (femtocms login saves them there), the OS keychain or an app's secret settings, never in a chat or an AI's memory.";
 
 const ROLE_LINE: Record<HandoverRole, string> = {
+  reader: "Readers read published entries, in collections that are not public too, through the CLI or the HTTP API; a read key cannot use MCP.",
   contributor: "Contributors write drafts and request a review; an editor, manager or admin publishes.",
   editor: "Editors write, publish and unpublish entries.",
   manager: "Managers write, publish and unpublish entries, add and remove managers, editors and contributors, and empty the trash.",
@@ -56,16 +57,20 @@ export function handoverMessage(input: HandoverInput): string {
     `CMS:        ${input.url}`,
   ];
   if (input.website !== undefined) lines.push(`Website:    ${input.website}   (its pages show the CMS content)`);
+  const role = topRole(input.roles) as HandoverRole;
   lines.push(
     `Invitation: ${input.invitation}`,
     `It is not a key: exchange it once for your own key, by ${input.until.slice(0, 16).replace("T", " ")} UTC, with what your environment supports:`,
-    `  - an MCP connector (claude.ai, ChatGPT, Claude Code): add ${input.url}/mcp and paste the invitation on its sign-in page`,
+  );
+  // A read key cannot use MCP: a reader's note has no connector line.
+  if (role !== "reader") lines.push(`  - an MCP connector (claude.ai, ChatGPT, Claude Code): add ${input.url}/mcp and paste the invitation on its sign-in page`);
+  lines.push(
     `  - a terminal: npx femtocms login --url ${input.url} --key ${input.invitation}`,
     `  - an app or a script: POST ${input.url}/api/keys/redeem with {"invitation": "${input.invitation}"}`,
     KEY_STORAGE_LINE,
     "How to use femtocms (MCP, HTTP API or CLI):",
     `  https://unpkg.com/femtocms@${input.version}/docs/reference.md`,
-    ROLE_LINE[topRole(input.roles) as HandoverRole],
+    ROLE_LINE[role],
     "Keep this invitation private.",
   );
   return lines.join("\n");

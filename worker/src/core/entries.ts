@@ -1,4 +1,4 @@
-import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaffIn, submitterCreateDenied } from "./access";
+import { assertCanAskStatus, assertCanCreate, assertCanEdit, assertCanPublish, assertStaffIn, submitterCreateDenied } from "./access";
 import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from "./activity";
 import { balanceAssertion, guardRefusal, ledgerIssues, ledgerOf, lineOf, touchedGroups } from "./balance";
 import {
@@ -12,14 +12,13 @@ import { newId } from "./ids";
 import {
   loadLookups, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
 } from "./lookups";
-import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
+import { addedMediaIssues, assertAddableMedia, MEDIA_NOT_FOUND, mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
-import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
-import { readRoleIn, roleIn } from "./role-table";
+import { foundBy, holderReadable, readableBy, readRoleIn, readsDraftOf, roleIn, seesDraftsOf, viewerIn } from "./role-table";
 import type { Collection, EntryRecord, Status } from "./types";
-import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
+import { uniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 import {
   goneFields, invalidWindow, NOT_IMAGE, NOT_IMAGE_HINT, owned, refIssues, startWrite, storedData, windowIssues, writeStatements,
@@ -133,9 +132,14 @@ async function targetOf(
   return t;
 }
 
-function liveCollection(t: Target, name: string): Collection {
-  if (!t.collection) throw collectionNotFound(name);
-  return t.collection;
+/**
+ * The Target's collection, or the unknown collection's answer: for a write, a hidden one too (foundBy); for a read
+ * (`read`), a hidden one that is not public (readableBy: visitors read a public one).
+ */
+function liveCollection(ctx: Ctx, t: Target, name: string, read = false): Collection {
+  const c = read ? readableBy(ctx, name, t.collection) : foundBy(ctx, name, t.collection);
+  if (!c) throw collectionNotFound(name);
+  return c;
 }
 
 function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
@@ -145,8 +149,9 @@ function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
 
 /**
  * Writes: a collection where the caller has no role, then readers and the public are turned away before anything about the
- * collection is told (`check`, assertStaffIn by default: both in that order), then a missing collection, then a missing
- * entry. The caller then checks the edit rule.
+ * collection is told (`check`, assertStaffIn by default: both in that order; a hidden name is judged as an unknown
+ * one), then a missing collection, then a missing entry or one the caller cannot read (canRead). The
+ * caller then checks the edit rule.
  */
 async function writeTarget(
   ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined,
@@ -154,8 +159,11 @@ async function writeTarget(
 ): Promise<{ c: Collection; row: EntryRow }> {
   check(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
-  const c = liveCollection(t, collection);
-  return { c, row: liveRow(t, c, idOrSlug) };
+  const c = liveCollection(ctx, t, collection);
+  const row = liveRow(t, c, idOrSlug);
+  // An entry the caller cannot read (a contributor and another's draft) is not there for its writes either.
+  if (!canRead(ctx, c, readFacts(row))) throw entryNotFound(c.name, idOrSlug);
+  return { c, row };
 }
 
 function assertSingle(c: Collection, verb: string): void {
@@ -166,22 +174,30 @@ function assertSingle(c: Collection, verb: string): void {
   }
 }
 
-// Public may read published entries of public collections; reader: published of any; staff: everything. The role is the
-// one the caller reads this collection with (readRoleIn): where a user's table gives no role, and for a submitter, it is "public".
-// A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then, and one whose
+// Public may read published entries of public collections; reader: published of any; a contributor: published entries and
+// the drafts its user created; editors and above: everything. The role is the one the caller reads this collection with
+// (readRoleIn): where a user's table gives no role, and for a submitter, it is "public". A published entry whose
+// publishedAt is still in the future (scheduled) stays hidden from readers and the public until then, and one whose
 // unpublishAt has passed (expired) is hidden from then on.
-export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null, unpublishAt: string | null): boolean {
-  const role = readRoleIn(ctx, c.name);
-  if (isStaff(role)) return true;
-  if (role === "public" && !c.public) return false;
+export function canRead(
+  ctx: Ctx, c: Pick<Collection, "name" | "public">,
+  row: { status: Status; publishedAt: string | null; unpublishAt: string | null; createdBy: string | null },
+): boolean {
+  const drafts = seesDraftsOf(ctx, c.name);
+  if (drafts !== "none") return readsDraftOf(drafts, ctx.user?.id, row);
+  if (readRoleIn(ctx, c.name) === "public" && !c.public) return false;
   const now = ctx.now().toISOString();
-  return status === "published" && publishedAt !== null && publishedAt <= now && (unpublishAt === null || unpublishAt > now);
+  return row.status === "published" && row.publishedAt !== null && row.publishedAt <= now && (row.unpublishAt === null || row.unpublishAt > now);
 }
+
+/** What canRead reads of a stored row. */
+export const readFacts = (r: Pick<EntryRow, "status" | "published_at" | "unpublish_at" | "created_by">) =>
+  ({ status: r.status, publishedAt: r.published_at, unpublishAt: r.unpublish_at, createdBy: r.created_by });
 
 // The collection's columns come aliased c_*, so they do not shadow the entry's.
 const WITH_COLLECTIONS_SQL =
   "SELECT e.*, c.id AS c_id, c.name AS c_name, c.label AS c_label, c.description AS c_description, c.kind AS c_kind, " +
-  "c.public AS c_public, c.href AS c_href, c.fields AS c_fields, c.created_at AS c_created_at, c.updated_at AS c_updated_at " +
+  "c.public AS c_public, c.restricted AS c_restricted, c.href AS c_href, c.fields AS c_fields, c.created_at AS c_created_at, c.updated_at AS c_updated_at " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id " +
   "WHERE e.id IN (SELECT value FROM json_each(?)) AND e.deleted_at IS NULL " +
   "AND c.name IN (SELECT value FROM json_each(?)) AND c.deleted_at IS NULL";
@@ -201,7 +217,7 @@ export async function getEntriesWithCollections(
     if (!c) {
       c = toCollection({
         id: r.c_id, name: r.c_name, label: r.c_label, description: r.c_description, kind: r.c_kind, public: r.c_public,
-        href: r.c_href, fields: r.c_fields, created_at: r.c_created_at, updated_at: r.c_updated_at, deleted_at: null,
+        restricted: r.c_restricted, href: r.c_href, fields: r.c_fields, created_at: r.c_created_at, updated_at: r.c_updated_at, deleted_at: null,
       } as CollectionRow);
       byId.set(r.collection_id, c);
     }
@@ -215,11 +231,11 @@ export async function getEntriesWithCollections(
  */
 export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string | null, pre?: Target): Promise<EntryRecord> {
   const t = await targetOf(ctx, collection, idOrSlug, pre, { formerSlug: true });
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection, true);
   const label = idOrSlug ?? collection;
   if (readRoleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
   const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
-  if (!row || !canRead(ctx, c, row.status, row.published_at, row.unpublish_at)) throw entryNotFound(collection, label);
+  if (!row || !canRead(ctx, c, readFacts(row))) throw entryNotFound(collection, label);
   return toRecord(row);
 }
 
@@ -237,8 +253,9 @@ export interface ListResult { items: EntryRecord[]; limit: number; offset: numbe
  */
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
+  assertCanAskStatus(ctx, c, params.status);
   const now = ctx.now().toISOString();
-  const q = buildListQuery(c, params, readRoleIn(ctx, c.name), now, capsOf(ctx.env).list);
+  const q = buildListQuery(c, params, viewerIn(ctx, c.name), now, capsOf(ctx.env).list);
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
   const { rows, hasMore, total } = await runPage<ListRow>(
     ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined,
@@ -251,7 +268,7 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
 
 export async function getSingle(ctx: Ctx, collection: string): Promise<EntryRecord> {
   const t = await targetOf(ctx, collection, null, undefined);
-  assertSingle(liveCollection(t, collection), "GET /api/<name>");
+  assertSingle(liveCollection(ctx, t, collection, true), "GET /api/<name>");
   return getEntryRecord(ctx, collection, null, t);
 }
 
@@ -316,36 +333,45 @@ async function checkBatch(
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
-/** The hint of a slug taken by an entry in the trash (a single write here, each item of a batch in batch.ts). */
-export const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
+/** The hint of a slug taken by an entry in the trash. */
+const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
+
+/** The `conflict` of a slug another entry holds. */
+export const slugTaken = (c: Pick<Collection, "name">, slug: string, hint: string) =>
+  new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint });
+
+/**
+ * The hint of a slug `holder` holds (a single write here, each item of a batch in batch.ts): the trash hint only for a
+ * holder in the trash that the caller may read; an entry it may not read (another's draft, trashed or not; a submitter reads
+ * none) is not told about at all.
+ */
+export function slugHint(
+  ctx: Ctx, c: Pick<Collection, "name">, holder: { status: Status; created_by: string | null; deleted_at: string | null } | null | undefined,
+): string {
+  const readable = holder && holderReadable(ctx, c.name)({ status: holder.status, createdBy: holder.created_by });
+  return readable && holder.deleted_at ? SLUG_IN_TRASH_HINT : "Use a different slug.";
+}
 
 /** Maps a UNIQUE violation to `conflict`. For slugs it looks up the holder so the hint can say whether it is in the trash. */
 async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | null, selfId: string): Promise<unknown> {
   if (!isUniqueViolation(e)) return e;
   const msg = d1ErrorText(e as Error);
   if (!/slug/i.test(msg)) return new FemtoError("conflict", "An entry with the same id already exists");
-  // A submitter is told only that the slug is taken: nothing about the entry holding it (it reads as a visitor).
-  if (roleIn(ctx, c.name) === "submitter") {
-    return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint: "Use a different slug." });
-  }
   const holder = await ctx.db
-    .prepare("SELECT deleted_at FROM entries WHERE collection_id = ? AND slug = ? AND id != ?")
-    .bind(c.id, slug, selfId).first<{ deleted_at: string | null }>();
-  return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, {
-    hint: holder?.deleted_at
-      ? SLUG_IN_TRASH_HINT
-      : "Use a different slug.",
-  });
+    .prepare("SELECT status, created_by, deleted_at FROM entries WHERE collection_id = ? AND slug = ? AND id != ?")
+    .bind(c.id, slug, selfId).first<{ status: Status; created_by: string | null; deleted_at: string | null }>();
+  return slugTaken(c, slug!, slugHint(ctx, c, holder));
 }
 
 /** The last statement of every write batch: the saved row, so nothing is read after the write. */
 const savedRow = (ctx: Ctx, id: string) => ctx.db.prepare("SELECT * FROM entries WHERE id = ?").bind(id);
 const savedRecord = (result: D1Result): EntryRecord => toRecord(result.results[0] as EntryRow);
 
-/** The check of a planned write (`checkBatch`), then its error or its save. */
+/** The check of a planned write (`checkBatch`), then its error, the files it adds (assertAddableMedia), or its save. */
 async function checkedWrite(ctx: Ctx, c: Collection, s: PlanStart, row: EntryRow | null): Promise<PlannedWrite> {
   const w = s.finish(await checkBatch(ctx, c, s.refs, s.store, people(ctx, row)));
   if (w instanceof FemtoError) throw w;
+  await assertAddableMedia(ctx, c, [{ before: row && storedData(row), after: w.change.data, path: "" }]);
   return w;
 }
 
@@ -361,7 +387,7 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
     throw submitterCreateDenied("A submitter key cannot set publishedAt or unpublishAt");
   }
   const t = await targetOf(ctx, collection, null, pre);
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   if (submitter && c.kind === "single") {
     throw submitterCreateDenied(`Collection "${c.name}" is a single collection, which a submitter key cannot write`);
   }
@@ -415,7 +441,7 @@ async function saveRow(
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
   const warnings = [
     ...(opts?.warnings ?? []),
-    ...(w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : []),
+    ...(c.public && w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : []),
   ];
   return written(savedRecord(results.at(-1)!), c, w.checked ?? readLookups(results.slice(-1 - lookups.length, -1)), warnings);
 }
@@ -500,7 +526,7 @@ export async function putSingle(
 ): Promise<EntryRecord> {
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, null, pre);
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   assertSingle(c, "PUT /api/<name>");
   knownKeys(input, KEYS.put);
   const row = t.row;
@@ -508,6 +534,9 @@ export async function putSingle(
   if (!row) return createEntry(ctx, collection, { data: input.data, status: input.status }, t);
   return saveRow(ctx, c, await checkedWrite(ctx, c, startWrite(ctx, c, row, { op: "put", data: input.data, status: input.status }), row));
 }
+
+/** The hint of a revision restore refused for media or entries that are missing (a file the caller may not open included). */
+const REVISION_MISSING_HINT = "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (trash restore <id>, or restore_from_trash over MCP), or pick another revision.";
 
 /**
  * Puts a revision's data, slug and publishedAt (when it has one, together with its unpublishAt) back on the entry. The
@@ -519,9 +548,10 @@ export async function restoreRevision(
 ): Promise<EntryRecord> {
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   // An entry in the trash is not in the Target: only then is it looked up again, to say so.
   const row = t.row ?? (await entryRowWithTrash(ctx, c, idOrSlug));
+  if (!canRead(ctx, c, readFacts(row))) throw entryNotFound(c.name, idOrSlug);
   if (row.deleted_at !== null) {
     throw new FemtoError("not_found", `Entry "${idOrSlug}" is in the trash, so its revisions cannot be restored`, {
       hint: "Restore the entry from the trash first (trash restore <id>, or restore_from_trash over MCP), then restore the revision.",
@@ -544,8 +574,7 @@ export async function restoreRevision(
   const line = ledgerIssues(c.fields, data);
   if (v.issues.length || line.length || missing.length) {
     const hints = [
-      missing.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
-        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (trash restore <id>, or restore_from_trash over MCP), or pick another revision." : "",
+      missing.some((i) => i.message === MEDIA_NOT_FOUND || i.message.startsWith("referenced entry")) ? REVISION_MISSING_HINT : "",
       missing.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
     ].filter(Boolean);
     throw new FemtoError("validation_failed", "Invalid input", {
@@ -553,7 +582,11 @@ export async function restoreRevision(
     });
   }
   if (window.length) throw invalidWindow(window);
-  throwUniqueIssues(c, data, unique);
+  const taken = uniqueIssues(c, data, unique, holderReadable(ctx, c.name));
+  if (taken) throw taken;
+  // A file it adds that the caller may not open answers as a missing one, hint included.
+  const [shut] = await addedMediaIssues(ctx, c, [{ before: storedData(row), after: data }]);
+  if (shut!.length) throw new FemtoError("validation_failed", "Invalid input", { issues: shut, hint: REVISION_MISSING_HINT });
   return saveRow(ctx, c, {
     id: row.id, row, refs: v.refs, checked: lookups, at: ctx.now().toISOString(),
     change: { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt },

@@ -41,7 +41,7 @@ const mockPng = () =>
   );
 
 const newsDef = {
-  name: "news", label: "お知らせ", kind: "list", public: true,
+  name: "news", label: "お知らせ", kind: "list", public: true, restricted: false,
   fields: [
     { name: "title", type: "text", required: true },
     { name: "cover", type: "image" },
@@ -1780,5 +1780,32 @@ describe("the uploader and the form-upload mark in export and import", () => {
     (fileOnly.media[i(s.photo)] as { createdBy?: string | null }).createdBy = "u_newbie";
     await importData(owner(), { data: fileOnly });
     expect((await rows())[s.photo]).toMatchObject({ created_by: "u_newbie" });
+  });
+});
+
+describe("restricted in an export file", () => {
+  const hr = { name: "hr-files", public: false, restricted: true, fields: [{ name: "title", type: "text" as const }] };
+  it("export and import carry restricted", async () => {
+    await createCollection(admin(), hr);
+    await createCollection(admin(), { name: "plain", fields: [] });
+    const dump = await exportData(admin());
+    expect(dump.version).toBe(1);
+    expect(dump.collections.map((c) => [c.name, c.restricted])).toEqual([["hr-files", true], ["plain", false]]);
+    await resetSite(admin());
+    await emptyTrash(admin());
+    await importData(admin(), { data: dump });
+    expect((await getCollection(admin(), "hr-files")).restricted).toBe(true);
+    expect((await getCollection(admin(), "plain")).restricted).toBe(false);
+  });
+  it("an import file without restricted (0.36.x and earlier) imports as false", async () => {
+    const { restricted: _r, ...old } = hr;
+    await importData(admin(), { data: emptyDump({ collections: [old] }) });
+    expect((await getCollection(admin(), "hr-files")).restricted).toBe(false);
+  });
+  it("anything but a boolean is validation_failed on collections[i].restricted", async () => {
+    for (const bad of [1, 0, "true", null]) {
+      expect(await issuesOf(importData(admin(), { data: emptyDump({ collections: [{ ...hr, restricted: bad }] as never }) }))).toEqual(["collections[0].restricted"]);
+    }
+    expect(await count("collections")).toBe(0);
   });
 });

@@ -224,6 +224,29 @@ describe("delete for good", () => {
     for (const id of ids) expect(await mediaRow(id)).not.toBeNull();
   });
 
+  it("when only revisions or trashed entries mention the file, the refusal says to move it to the trash; mixed mentions keep the old hint", async () => {
+    const OLD_ONLY =
+      "Only revisions or trashed entries still mention it, and you cannot remove those: move it to the trash instead (femtocms media delete <id>, delete_media over MCP); it is deleted for good when a manager or admin empties the trash.";
+    const MIXED =
+      "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.";
+    const [inTrashed, inRevision, live, free] = [await upload(taro()), await upload(taro()), await upload(taro()), await upload(taro())];
+    const t = await createEntry(taro(), "products", { data: { photo: inTrashed } });
+    await trashEntry(taro(), "products", t.id);
+    const r = await createEntry(taro(), "products", { data: { photo: inRevision } });
+    await updateEntry(taro(), "products", r.id, { data: { photo: null } });
+    await createEntry(taro(), "products", { data: { photo: live }, slug: "live" });
+
+    for (const ids of [[inTrashed], [inRevision], [inTrashed, inRevision, free]]) {
+      await expect(deleteMediaForGood(taro(), ids), ids.join()).rejects.toMatchObject({ code: "conflict", hint: OLD_ONLY });
+    }
+    for (const ids of [[live], [inTrashed, live], [inRevision, live, free]]) {
+      await expect(deleteMediaForGood(taro(), ids), ids.join()).rejects.toMatchObject({ code: "conflict", hint: MIXED });
+    }
+    // A field default is not an old mention either.
+    await createCollection(admin(), { name: "banners", fields: [{ name: "pic", type: "image", default: inTrashed }] });
+    await expect(deleteMediaForGood(taro(), [inTrashed])).rejects.toMatchObject({ code: "conflict", hint: MIXED });
+  });
+
   it("refuses someone else's media and media with no uploader, for an admin too; nothing goes", async () => {
     const [own, theirs, nobody] = [await upload(owner()), await upload(hanako()), await upload(admin())];
     await expect(deleteMediaForGood(owner(), [own, theirs, nobody])).rejects.toMatchObject({
@@ -373,8 +396,8 @@ describe("a scoped user's media rights are a contributor's", () => {
       code: "forbidden",
       issues: [
         { path: "ids[0]", message: "used by news/n1", received: mixed },
-        { path: "ids[0]", message: "used by 2 entries in other collections", received: mixed },
-        { path: "ids[1]", message: "used by an entry in another collection", received: onlyOut },
+        { path: "ids[0]", message: "used by 2 entries you cannot read", received: mixed },
+        { path: "ids[1]", message: "used by an entry you cannot read", received: onlyOut },
         { path: "ids[2]", message: "used by news/n2", received: onlyIn },
       ],
     });
@@ -395,12 +418,12 @@ describe("a scoped user's media rights are a contributor's", () => {
     await createCollection(admin(), { name: "payroll", fields: [{ name: "title", type: "text" }, { name: "photo", type: "image" }] });
     const [inDraft, inNews] = [await upload(t()), await upload(t())];
     await createEntry(admin(), "payroll", { data: { photo: inDraft }, slug: "secret-p" });
-    await createEntry(admin(), "news", { data: { photo: inNews }, slug: "n4" });
+    await createEntry(admin(), "news", { data: { photo: inNews }, slug: "n4", status: "published" });
     const err = await trashMediaMany(t(), [inDraft, inNews]).catch((e: unknown) => e);
     expect(err).toMatchObject({
       code: "forbidden",
       issues: [
-        { path: "ids[0]", message: "used by an entry in another collection", received: inDraft },
+        { path: "ids[0]", message: "used by an entry you cannot read", received: inDraft },
         { path: "ids[1]", message: "used by news/n4", received: inNews },
       ],
     });
@@ -411,7 +434,7 @@ describe("a scoped user's media rights are a contributor's", () => {
     const restore = await restoreFromTrash(t(), inDraft).catch((e: unknown) => e);
     expect(restore).toMatchObject({
       code: "forbidden",
-      message: `A contributor can restore only media no entry uses (${inDraft} is used by an entry in another collection)`,
+      message: `A contributor can restore only media no entry uses (${inDraft} is used by an entry you cannot read)`,
     });
   });
 
@@ -423,7 +446,7 @@ describe("a scoped user's media rights are a contributor's", () => {
     const err = await restoreFromTrash(scopedEditor(), outside).catch((e: unknown) => e);
     expect(err).toMatchObject({
       code: "forbidden",
-      message: `An editor in some collections can restore only media no entry uses (${outside} is used by an entry in another collection)`,
+      message: `An editor in some collections can restore only media no entry uses (${outside} is used by an entry you cannot read)`,
     });
     expect(noText(err)).not.toMatch(/products|secret/);
     await expect(restoreFromTrash(scopedEditor(), inside)).rejects.toMatchObject({
@@ -442,8 +465,8 @@ describe("a scoped user's media rights are a contributor's", () => {
     expect(err).toMatchObject({
       code: "conflict",
       issues: [
-        { path: "ids[0]", message: "mentioned by 2 entries in other collections", received: id },
-        { path: "ids[0]", message: "mentioned by a field default in another collection", received: id },
+        { path: "ids[0]", message: "mentioned by 2 entries you cannot read", received: id },
+        { path: "ids[0]", message: "mentioned by a field default you cannot read", received: id },
         { path: "ids[1]", message: "mentioned by news/n4", received: shown },
       ],
     });

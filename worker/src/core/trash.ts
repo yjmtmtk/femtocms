@@ -5,12 +5,12 @@ import {
   collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
 } from "./collections";
 import type { Ctx } from "./context";
-import { changedWhileSaving } from "./entries";
+import { canRead, changedWhileSaving, readFacts } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
-import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
+import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn, unnamedUses } from "./media-delete";
 import { entryTitle } from "./revisions";
-import { assertRoleIn, collectionsAtLeast, collectionsSql, roleIn } from "./role-table";
+import { assertRoleIn, collectionsAtLeast, collectionsSql, holderReadable, readsAsUnknown, roleIn } from "./role-table";
 import { isStaff } from "./roles";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
@@ -26,7 +26,7 @@ export interface TrashItem {
 
 interface EntryTrashRow {
   id: string; slug: string | null; data: string; deleted_at: string | null; trashed_with: string | null;
-  status: Status; created_by: string | null;
+  status: Status; created_by: string | null; published_at: string | null; unpublish_at: string | null;
   collection_id: string; cname: string; ckind: string; cpublic: number; cfields: string; c_deleted: string | null;
 }
 
@@ -36,7 +36,7 @@ const entryItem = (r: EntryTrashRow): TrashItem => ({
 });
 
 const ENTRY_SELECT =
-  "SELECT e.id, e.slug, e.data, e.deleted_at, e.trashed_with, e.status, e.created_by, e.collection_id, " +
+  "SELECT e.id, e.slug, e.data, e.deleted_at, e.trashed_with, e.status, e.created_by, e.published_at, e.unpublish_at, e.collection_id, " +
   "c.name AS cname, c.kind AS ckind, c.public AS cpublic, c.fields AS cfields, c.deleted_at AS c_deleted " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id";
 
@@ -55,9 +55,11 @@ export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string)
   assertStaffIn(ctx, collection);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
-    .prepare("SELECT id, status, created_by, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
-    .bind(c.id, idOrSlug, idOrSlug).first<{ id: string; status: Status; created_by: string | null; data: string }>();
-  if (!row) {
+    .prepare("SELECT id, status, created_by, published_at, unpublish_at, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
+    .bind(c.id, idOrSlug, idOrSlug)
+    .first<{ id: string; status: Status; created_by: string | null; published_at: string | null; unpublish_at: string | null; data: string }>();
+  // An entry the caller cannot read (a contributor and another's draft) is not found.
+  if (!row || !canRead(ctx, c, readFacts(row))) {
     throw entryNotFound(collection, idOrSlug);
   }
   assertCanTrash(ctx, { status: row.status, createdBy: row.created_by }, c.name);
@@ -122,7 +124,7 @@ async function trashedEntries(ctx: Ctx, where: string, ...binds: unknown[]): Pro
 
 /** The trashed media the caller may open. */
 async function trashedMedia(ctx: Ctx): Promise<TrashItem[]> {
-  const open = mediaOpenSql(ctx);
+  const open = mediaOpenSql(ctx, { many: true });
   const { results } = await ctx.db
     .prepare(`SELECT m.id, m.filename, m.deleted_at FROM media m WHERE m.deleted_at IS NOT NULL AND ${open.sql}`)
     .bind(...open.binds).all<{ id: string; filename: string; deleted_at: string }>();
@@ -139,17 +141,27 @@ async function trashedCollections(ctx: Ctx, except: string[]): Promise<TrashItem
 
 /**
  * Newest first. Entries trashed together with their collection are part of that collection's item, not listed. The caller
- * sees the entries of collections where it is a contributor or above, the media it may open, and collections only through
- * `"*"` of contributor or above (minus the collections named below it).
+ * sees the entries of collections where it is a contributor or above that it could read live (canRead: where it is a
+ * contributor, published entries and its own drafts), the media it may open, and collections only through `"*"` of
+ * contributor or above (minus the collections named below it).
  */
 export async function listTrash(ctx: Ctx): Promise<TrashItem[]> {
   assertStaff(ctx);
   const inSet = collectionsSql(ctx, "contributor", "c.name");
+  const allDrafts = collectionsSql(ctx, "editor", "c.name");
+  const where = ["e.trashed_with IS NULL"];
+  const binds: unknown[] = [];
+  if (inSet.sql !== "1") {
+    where.push(inSet.sql);
+    binds.push(...inSet.binds);
+  }
+  if (allDrafts.sql !== "1") {
+    where.push(`(${allDrafts.sql} OR e.status = 'published' OR e.created_by = ?)`);
+    binds.push(...allDrafts.binds, ctx.user?.id ?? null);
+  }
   const set = collectionsAtLeast(ctx, "contributor");
   const [entries, media, collections] = await Promise.all([
-    inSet.sql === "1"
-      ? trashedEntries(ctx, "AND e.trashed_with IS NULL")
-      : trashedEntries(ctx, `AND e.trashed_with IS NULL AND ${inSet.sql}`, ...inSet.binds),
+    trashedEntries(ctx, `AND ${where.join(" AND ")}`, ...binds),
     trashedMedia(ctx),
     set.all ? trashedCollections(ctx, set.except) : [],
   ]);
@@ -197,8 +209,15 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   const kind = kindOf(id);
   if (kind === "collection") requireAdmin(ctx);
   const found = await findItem(ctx, kind, id);
-  // An entry where the caller has no role is refused whether or not it is in the trash.
-  if (found?.entry) assertRoleIn(ctx, found.entry.cname);
+  if (found?.entry) {
+    const e = found.entry;
+    // An entry where the caller has no role is refused whether or not it is in the trash. One a staff caller cannot read
+    // (a contributor and another's draft), in the trash or not, and an entry of a collection hidden from the caller are an
+    // unknown id: the answer names neither the entry's existence nor its collection.
+    if (readsAsUnknown(ctx, e.cname)) throw notInTrash(id);
+    assertRoleIn(ctx, e.cname);
+    if (isStaff(roleIn(ctx, e.cname)) && !canRead(ctx, { name: e.cname, public: e.cpublic === 1 }, readFacts(e))) throw notInTrash(id);
+  }
   if (!found?.trashed) throw notInTrash(id);
 
   if (kind === "entry") {
@@ -246,10 +265,12 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
       if ((await notOwn(ctx, [id])).length) {
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media it uploaded (not ${id})`, { hint: askEditor(ctx) });
       }
-      const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name ${inUseFrom([id])} LIMIT 1`).first<{ id: string; slug: string | null; name: string }>();
+      const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.status, e.created_by ${inUseFrom([id])} LIMIT 1`)
+        .first<{ id: string; slug: string | null; name: string; status: Status; created_by: string | null }>();
       if (use) {
-        // Named only where the caller is staff: a reader there does not see drafts or trashed entries.
-        const by = isStaff(roleIn(ctx, use.name)) ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
+        // Named only where the caller is staff and may read the entry: a reader does not see drafts or trashed entries.
+        const by = isStaff(roleIn(ctx, use.name)) && holderReadable(ctx, use.name)({ status: use.status, createdBy: use.created_by })
+          ? `${use.name}/${use.slug ?? use.id}` : unnamedUses(1, 0)[0];
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media no entry uses (${id} is used by ${by})`, {
           hint: askEditor(ctx),
         });

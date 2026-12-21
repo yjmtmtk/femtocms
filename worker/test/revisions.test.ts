@@ -246,8 +246,10 @@ describe("restoring a revision", () => {
 
     const others = await createEntry(owner(), "news", { data: { title: "theirs" } });
     await updateEntry(owner(), "news", others.id, { data: { title: "theirs 2" } });
-    const [othersRev] = await listRevisions(contributor(), "news", others.id);
-    await expect(restoreRevision(contributor(), "news", others.id, othersRev!.id)).rejects.toMatchObject({ code: "forbidden" });
+    // Another's draft: its revisions are not found for a contributor, as the entry is not.
+    const [othersRev] = await listRevisions(owner(), "news", others.id);
+    await expect(listRevisions(contributor(), "news", others.id)).rejects.toMatchObject({ code: "not_found" });
+    await expect(restoreRevision(contributor(), "news", others.id, othersRev!.id)).rejects.toMatchObject({ code: "not_found" });
     expect(await getEntryRecord(owner(), "news", others.id)).toMatchObject({ data: { title: "theirs 2" } });
   });
 

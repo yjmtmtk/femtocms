@@ -404,13 +404,13 @@ export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown
     throw invalid([{ path: "private", message: PRIVATE_SHAPE, expected: 'false | "<collection>"', received: named }]);
   }
   const source = await findOpenMedia(ctx, id);
-  if (!source) throw mediaNotFound(id);
+  if (!source) throw mediaNotFound(ctx, id);
   if (named === false && source.collection !== null) assertCanCopyPublic(ctx, source.collection);
   let collection: string | null = null;
   // A target that cannot own files answers as an upload does: bad_request, the same message and hint (no role there stays a 403).
   if (typeof named === "string") collection = await uploadCollection(ctx, { private: named });
   const served = await serveTarget(ctx, source.id, null);
-  if (!served) throw mediaNotFound(id);
+  if (!served) throw mediaNotFound(ctx, id);
   const size = served.target.size;
   if (copyPartSize(size) > R2_MAX_PART) {
     throw new FemtoError("payload_too_large", `File is too large to copy (limit ${COPY_MAX_PARTS} parts of ${R2_MAX_PART} bytes)`, {
@@ -419,7 +419,7 @@ export async function copyMedia(ctx: Ctx, id: string, input: { private?: unknown
   }
   const newMediaId = newId("m");
   const p: Prepared = { id: newMediaId, key: r2Key(newMediaId), filename: source.filename, mimeType: source.mime_type, replace: false };
-  const stored = await copyObject(ctx.bucket, served.target.key, p.key, size, p.mimeType, () => mediaNotFound(id));
+  const stored = await copyObject(ctx.bucket, served.target.key, p.key, size, p.mimeType, () => mediaNotFound(ctx, id));
   const { media } = await finish(ctx, p, stored.size, source.alt, ctx.user?.id ?? null, stored.md5, {
     private: collection ?? undefined, dedupe: false, copiedFrom: source.id,
   });

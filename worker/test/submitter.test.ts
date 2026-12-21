@@ -98,8 +98,10 @@ describe("a submitter key", () => {
       ["/api/users", 403], ["/api/keys", 403], ["/api/activity", 403], ["/api/export", 403], ["/api/webhook", 403],
     ];
     for (const [path, status] of expected) expect((await api("GET", path, { key: form })).status, path).toBe(status);
-    // what a visitor reads, a submitter reads the same: drafts and expand included
-    for (const path of ["/api/news?status=draft", "/api/news?expand=author", "/api/news?status=all&expand=author", "/api/collections", "/api/about"])
+    // what a visitor reads, a submitter reads the same: expand included; asking for drafts is refused (401 without a key, 403 with this one)
+    expect((await api("GET", "/api/news?status=draft", { key: null })).status).toBe(401);
+    expect((await api("GET", "/api/news?status=draft", { key: form })).status).toBe(403);
+    for (const path of ["/api/news?status=published", "/api/news?expand=author", "/api/news?status=published&expand=author", "/api/collections", "/api/about"])
       expect(await bodyOf(path, form), path).toEqual(await bodyOf(path, null));
     expect((await bodyOf("/api/collections", form)).items.map((c: { name: string }) => c.name)).not.toContain("inquiries");
     const refused = await mcpCall(form, "tools/list");

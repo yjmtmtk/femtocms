@@ -402,6 +402,15 @@ describe("femtocms guide form", () => {
     expect(() => guideText("news", LOCAL, { reservations: true })).toThrow("--reservations works with guide form only");
   });
 
+  it("every form guide tells the server to send a User-Agent (Cloudflare answers a default client signature with 403 error code: 1010)", () => {
+    for (const variant of [{}, { reservations: true }, { attachments: true }]) {
+      const text = guideText("form", LOCAL, variant);
+      expect(text, JSON.stringify(variant)).toContain("must send a User-Agent header");
+      expect(text, JSON.stringify(variant)).toContain("Python's urllib included");
+      expect(text, JSON.stringify(variant)).toContain("`403 error code: 1010`");
+    }
+  });
+
   it("warns that a unique field lets a visitor test for a value, and keeps the collection private", () => {
     const text = guideText("form", LOCAL);
     expect(text).toMatch(/`unique`.*test whether a value was already sent/s);

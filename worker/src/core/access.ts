@@ -4,9 +4,10 @@
 // managers and admins write anything. Readers, submitters and contributors can never change what the public site shows.
 import type { CallerKey, CallerUser, Ctx } from "./context";
 import { FemtoError, authRequired } from "./errors";
-import { assertRoleIn, publicMediaRole, roleIn } from "./role-table";
+import type { ListStatus } from "./query";
+import { assertRoleIn, publicMediaRole, readRoleIn, roleIn, shownRoles } from "./role-table";
 import { canManagePeople, canPublish, isStaff, type Role } from "./roles";
-import type { Status } from "./types";
+import type { Collection, Status } from "./types";
 
 interface Owned { status: Status; createdBy: string | null }
 
@@ -20,7 +21,7 @@ const STAFF_MESSAGE = "This operation requires the contributor, editor, manager 
 const staffHint = (role: Role): string =>
   role === "submitter"
     ? "A submitter key can only create drafts in its collections (POST /api/<collection>)."
-    : "A reader can only read published entries. Ask an admin to do this, or to change your role.";
+    : "A reader can only read published entries. Ask a contributor or editor there to do this, or whoever manages you (a manager or admin, or the delegate who invited you) to change your roles.";
 
 /** Contributor, editor, manager or admin (in some collection: the strongest role): drafts, revisions, the trash list, media list and preview URLs. */
 export function assertStaff(ctx: Ctx): void {
@@ -29,20 +30,41 @@ export function assertStaff(ctx: Ctx): void {
   throw deny(STAFF_MESSAGE, staffHint(ctx.role));
 }
 
-/** A refusal's hint for the role in `collection`: prefixed by `Your role in "<c>" is <role>. ` when the table has more than one entry. */
+/** A refusal's hint for the role in `collection`: prefixed by `Your role in "<c>" is <role>. ` when the table (its hidden names left out) has more than one entry. */
 const inHint = (ctx: Ctx, collection: string, role: Role, hint: string): string =>
-  ctx.user && Object.keys(ctx.user.roles).length > 1 ? `Your role in "${collection}" is ${role}. ${hint}` : hint;
+  ctx.user && Object.keys(shownRoles(ctx.user)).length > 1 ? `Your role in "${collection}" is ${role}. ${hint}` : hint;
 
 /**
- * A staff role in `collection`: assertRoleIn (no role there is refused first, whatever the role elsewhere), then a role below
- * contributor there is refused with assertStaff's message. Returns the role in the collection.
+ * A staff role in `collection`: assertRoleIn (no role there is refused first, whatever the role elsewhere; a hidden name is
+ * judged as an unknown one), then a role below contributor there is refused with assertStaff's message. Returns the role in
+ * the collection.
  */
 export function assertStaffIn(ctx: Ctx, collection: string): Role {
-  assertRoleIn(ctx, collection);
-  const role = roleIn(ctx, collection);
+  const role = assertRoleIn(ctx, collection);
   if (isStaff(role)) return role;
   if (role === "public") throw authRequired();
   throw deny(STAFF_MESSAGE, inHint(ctx, collection, role, staffHint(role)));
+}
+
+/**
+ * `status` other than `published` (draft, pending, all) on a list or on stats asks for drafts: a caller whose role in `c`
+ * reads none (a visitor, a reader, a submitter, or no role there) is refused, not given the published entries instead. No key
+ * is unauthorized; a key is forbidden, its hint naming why. The collection was found first, so a collection the caller cannot
+ * see stays "not found".
+ */
+export function assertCanAskStatus(ctx: Ctx, c: Collection, status: ListStatus | undefined): void {
+  if (status === undefined || status === "published") return;
+  const role = readRoleIn(ctx, c.name);
+  if (isStaff(role)) return;
+  if (!ctx.user && role === "public") {
+    throw new FemtoError("unauthorized", `status=${status} needs a key with the contributor role or above in "${c.name}"`, {
+      hint: "Without a key you read published entries only. Leave status out, or send a key.",
+    });
+  }
+  const rest = `: you read published entries only, and whether drafts exist is not shown to you. Leave status out, or ask the people who work in "${c.name}".`;
+  const prefix = roleIn(ctx, c.name) === "submitter" ? "A submitter key reads what a visitor reads"
+    : role === "public" ? `You have no role in "${c.name}"` : `Your role in "${c.name}" is ${role}`;
+  throw deny(`Drafts are not visible to you in "${c.name}", so status=${status} cannot be used`, prefix + rest);
 }
 
 /** The refusal of a submitter's create that is not a plain draft in a list collection. */
@@ -66,8 +88,7 @@ export function assertCanPublish(ctx: Ctx, collection: string): void {
  * collection); everyone else needs staff, and publish for a published entry.
  */
 export function assertCanCreate(ctx: Ctx, status: Status, collection: string): void {
-  assertRoleIn(ctx, collection);
-  if (roleIn(ctx, collection) === "submitter") {
+  if (assertRoleIn(ctx, collection) === "submitter") {
     if (status === "draft") return;
     throw submitterCreateDenied("A submitter key cannot publish");
   }
@@ -75,7 +96,10 @@ export function assertCanCreate(ctx: Ctx, status: Status, collection: string): v
   if (status === "published") assertCanPublish(ctx, collection);
 }
 
-/** Editors, managers and admins edit anything; a contributor edits only drafts it created. */
+/**
+ * Editors, managers and admins edit anything; a contributor edits only drafts it created. Writes by id never bring a
+ * contributor another's draft (it cannot read it: not_found first); a single collection's PUT still does.
+ */
 export function assertCanEdit(ctx: Ctx, entry: Owned, collection: string): void {
   const role = assertStaffIn(ctx, collection);
   if (canPublish(role)) return;
@@ -202,6 +226,12 @@ export function isDelegate(ctx: Ctx): boolean {
 export function requirePeopleCaller(ctx: Ctx): void {
   if (canManagePeople(ctx.role) || isDelegate(ctx)) return;
   if (ctx.role === "public") throw authRequired();
+  // A child key with its own table: its role is at most editor and canInvite reads false, whatever its user may do.
+  if (ctx.user?.keyRoles != null) {
+    throw new FemtoError("forbidden", "A child key with its own roles never invites or manages people", {
+      hint: "A child key made with roles never invites, whatever your own rights. If you may invite, use your own key or a child key made without roles.",
+    });
+  }
   throw new FemtoError("forbidden", "This operation requires the manager or admin role", {
     hint: "Ask a manager or admin to do this, or to give you the invite permission.",
   });
@@ -221,10 +251,12 @@ export function requireUnrestrictedKey(ctx: Ctx): void {
   });
 }
 
-/** A child key manages no keys, its own or anyone else's; it may still invite people (a people action). */
+/** A child key manages no keys, its own or anyone else's; one without a table of its own may still invite people (a people action). */
 const refuseChildKeyManagement = (ctx: Ctx): void =>
   refuseChildKey(ctx, "A child key cannot manage keys",
-    "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API; a child key may still invite people. An app connected through an MCP sign-in page holds a child key.");
+    "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API" +
+      (ctx.user?.keyRoles != null ? ". A child key made with roles never invites people either." : "; a child key may still invite people.") +
+      " An app connected through an MCP sign-in page holds a child key.");
 
 /**
  * The caller may manage its own keys (rotate, own child keys, own list, own revoke): a key caller, not a submitter, with a

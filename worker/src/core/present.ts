@@ -207,7 +207,7 @@ async function loadExpanded(
   for (const [key, { field, id }] of keys) {
     const x = byId.get(id);
     const ok = x && x.collection.name === field.collection
-      && canRead(ctx, x.collection, x.record.status, x.record.publishedAt, x.record.unpublishAt);
+      && canRead(ctx, x.collection, x.record);
     refs.set(key, ok ? x : null);
   }
   return { refs };
@@ -231,10 +231,21 @@ export async function presentEntries(
   // fields' media. Without it nothing is rendered.
   const withHtml = opts.html === true;
   const rendered = new Map<string, string>();
+  // The files the shown entries hold open without asking the rule again: each entry is live and one the caller reads, so it
+  // holds them (mediaOpenSql's `held`, no extra query). A Markdown body already rendered for an earlier entry adds nothing
+  // here, so its files go through the rule. A preview also opens its entry's own image and file fields.
+  const held = new Set<string>();
   for (const r of records) {
-    collectMediaIds(visibleFields, r.data, mediaIds);
+    const ids = new Set<string>();
+    collectMediaIds(visibleFields, r.data, ids);
     collectEntryIds(visibleFields, r.data, entryIds, expandedFields);
-    if (withHtml) renderMarkdownFields(ctx, visibleFields, r.data, rendered, mediaIds);
+    if (withHtml) renderMarkdownFields(ctx, visibleFields, r.data, rendered, ids);
+    const holds = canRead(ctx, collection, r);
+    for (const id of ids) {
+      mediaIds.add(id);
+      if (holds) held.add(id);
+    }
+    if (opts.preview !== undefined && r.id === opts.preview) collectMediaIds(collection.fields, r.data, held);
   }
   for (const ref of refs.values()) {
     if (!ref) continue;
@@ -249,12 +260,9 @@ export async function presentEntries(
     ...(staffIn(collection) ? records : []),
     ...[...refs.values()].flatMap((ref) => (ref && staffIn(ref.collection) ? [ref.record] : [])),
   ];
-  // A preview opens the media of the previewed entry's own image and file fields, nothing else.
-  const grant = new Set<string>();
-  for (const r of records) if (opts.preview !== undefined && r.id === opts.preview) collectMediaIds(collection.fields, r.data, grant);
   const found = await loadLookups(ctx, {
     media: mediaIds, entries: entryIds, users: shown.flatMap((r) => [r.createdBy, r.updatedBy]),
-  }, mediaOpenSql(ctx, grant.size > 0 ? { preview: { collection: collection.name, ids: [...grant] } } : {}));
+  }, mediaOpenSql(ctx, held.size > 0 ? { held: { collection: collection.name, ids: [...held] } } : {}));
   const lk = await presentable(ctx, found, rendered);
   const namesIn = (c: Collection) => (staffIn(c) ? found.names : null);
 

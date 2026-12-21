@@ -8,7 +8,7 @@ import { json } from "./fixtures/http";
 // Putting files into entries (0.28.0): an entry holds public files and files private to its own collection, on every
 // write path, and the answer for any other file is the answer for a missing one.
 const MISSING = "m_000000000000";
-const NOT_HERE = "media not found (missing, in the trash, or private to another collection)";
+const NOT_HERE = "media not found (missing, in the trash, private to another collection, or a file you may not open)";
 const issues = async (res: Response) => JSON.stringify((await json(res)).error.issues.map((i: { path: string; message: string }) => [i.path, i.message]));
 
 describe("putting files into entries", () => {
@@ -53,18 +53,19 @@ describe("putting files into entries", () => {
     expect(ok.warnings).toBeUndefined();
   });
 
-  it("a submitter may put its own upload, any file of its collection and public files; nothing of another collection", async () => {
+  it("a submitter may put its own upload and public files; no other file of its collection, nothing of another collection", async () => {
     const s = await privateSite();
     const sam = await submitterKey();
     const own = await uploadAs("u_sam", { private: "applications", form: true, bytes: PDF, filename: "cv.pdf" });
-    for (const cv of [own, s.cv]) {
-      const r = await api("POST", "/api/applications", { key: sam, body: { data: { name: "a", cv } } });
-      expect(r.status).toBe(201);
-      expect(Object.keys(await json(r))).toEqual(["id"]);
-    }
+    const r = await api("POST", "/api/applications", { key: sam, body: { data: { name: "a", cv: own } } });
+    expect(r.status).toBe(201);
+    expect(Object.keys(await json(r))).toEqual(["id"]);
     expect((await api("POST", "/api/applications", { key: sam, body: { data: { name: "b", photos: [s.pub] } } })).status).toBe(201);
-    const other = await api("POST", "/api/applications", { key: sam, body: { data: { name: "c", cv: s.quotePdf } } });
-    expect(await issues(other)).toBe(await issues(await api("POST", "/api/applications", { key: sam, body: { data: { name: "c", cv: MISSING } } })));
+    const missing = await issues(await api("POST", "/api/applications", { key: sam, body: { data: { name: "c", cv: MISSING } } }));
+    // The owner's cv.pdf (its collection's, 0.37.0: a file it may not open) and another collection's file: both as missing.
+    for (const cv of [s.cv, s.quotePdf]) {
+      expect(await issues(await api("POST", "/api/applications", { key: sam, body: { data: { name: "c", cv } } }))).toBe(missing);
+    }
   });
 
   it("a file check on a private file names it to a submitter by its id only, never by its name, type or size", async () => {

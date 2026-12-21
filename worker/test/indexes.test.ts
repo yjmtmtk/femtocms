@@ -326,7 +326,7 @@ describe("field indexes in D1", () => {
 
   /** The plan of the public list (or `role`'s), and the rows that running it reads. */
   const listPlan = async (c: Collection, params: ListParams, role: "public" | "admin" = "public") => {
-    const q = buildListQuery(c, params, role, NOW, 100);
+    const q = buildListQuery(c, params, { role, userId: null }, NOW, 100);
     const { meta } = await env.DB.prepare(q.sql).bind(...q.binds).all();
     return { plan: await plan(q.sql, ...q.binds), read: meta.rows_read };
   };
@@ -338,7 +338,7 @@ describe("field indexes in D1", () => {
 
   it("a stats read filtered on an indexed field walks its field index", async () => {
     const c = await fixture();
-    const w = listWhere(c, { filter: { group: "g7" } }, "public", NOW);
+    const w = listWhere(c, { filter: { group: "g7" } }, { role: "public", userId: null }, NOW);
     const sql = statsSql(["price"], w.whereSql);
     expect(await plan(sql, ...w.binds)).toContain(`USING INDEX ${GROUP_INDEX}`);
     expect((await env.DB.prepare(sql).bind(...w.binds).all()).meta.rows_read).toBeLessThan(50); // the list's bound; 320 rows unpinned

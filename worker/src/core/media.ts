@@ -5,6 +5,7 @@ import { FemtoError, invalid } from "./errors";
 import { newId } from "./ids";
 import { imageSize } from "./image-size";
 import { findOpenMedia, mediaOpenSql } from "./media-access";
+import { isStaff } from "./roles";
 import type { MediaRecord } from "./types";
 import { clampInt, DEFAULT_LIMIT, runPage } from "./query";
 
@@ -93,8 +94,12 @@ export function checkBufferedSize(bytes: number): void {
   }
 }
 
-export const mediaNotFound = (id: string) =>
-  new FemtoError("not_found", `Media "${id}" not found`, { hint: "See the existing media with media list, or list_media over MCP." });
+/** A missing file, or one the caller may not open: the answer is the same, and the hint says so. A caller without the media list (a reader) is not sent to it. */
+export const mediaNotFound = (ctx: Ctx, id: string) =>
+  new FemtoError("not_found", `Media "${id}" not found`, {
+    hint: (isStaff(ctx.role) ? "See the media you may open with media list, or list_media over MCP. " : "") +
+      "A file private to a collection you cannot read, or one you may not open there, answers the same: ask someone who can open it for a link (femtocms media url <id>, get_media_url over MCP).",
+  });
 
 /** The message for a `private` that is neither `false` nor a collection name. */
 export const PRIVATE_SHAPE = "private is false (a public file) or the name of the collection the file belongs to";
@@ -300,7 +305,7 @@ export function decodeBase64(input: Base64Input): UploadInput {
 export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord> {
   assertStaff(ctx);
   const row = await findOpenMedia(ctx, id);
-  if (!row) throw mediaNotFound(id);
+  if (!row) throw mediaNotFound(ctx, id);
   return toRecord(row);
 }
 
@@ -311,7 +316,7 @@ export async function getMediaRecord(ctx: Ctx, id: string): Promise<MediaRecord>
 export async function changeableMedia(ctx: Ctx, id: string): Promise<MediaRow> {
   assertStaff(ctx);
   const row = await findOpenMedia(ctx, id);
-  if (!row) throw mediaNotFound(id);
+  if (!row) throw mediaNotFound(ctx, id);
   assertCanChangeMedia(ctx, row.collection);
   return row;
 }
@@ -353,7 +358,7 @@ export async function listMedia(
   assertStaff(ctx);
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, MAX_MEDIA_LIMIT);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const open = mediaOpenSql(ctx);
+  const open = mediaOpenSql(ctx, { many: true });
   const page = ctx.db
     .prepare(`SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT ? OFFSET ?`)
     .bind(...open.binds, limit + 1, offset);

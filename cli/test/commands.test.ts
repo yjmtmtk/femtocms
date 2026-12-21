@@ -709,15 +709,16 @@ describe("media / preview", () => {
     expect(mediaUrlText({ url: "U", expiresAt: "T" })).toBe("U\nWorks until T.");
   });
 
-  it("a private item is stored with its link and its end, a public one as before", () => {
-    const text = storedText("Uploaded")({ id: "m_000000000001", version: 1, private: "applications", stableUrl: null, url: "https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s", urlExpiresAt: "T" });
-    expect(text).toBe(
-      "Uploaded: m_000000000001 (version 1, private to applications)  https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s\n" +
-      "The link works until T; femtocms media url m_000000000001 makes a new one.",
-    );
+  it("a private item is stored without its signed link, with the line that makes a new one; a public one as before", () => {
+    const signed = "https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s";
+    const text = storedText("Uploaded")({ id: "m_000000000001", version: 1, private: "applications", stableUrl: null, url: signed, urlExpiresAt: "T" });
+    expect(text).toBe("Uploaded: m_000000000001 (version 1, private to applications)\nA link that ends: femtocms media url m_000000000001");
+    expect(text).not.toContain("sig=");
     expect(storedText("Uploaded")({ id: "m_1", version: 1, private: false, url: "U" })).toBe("Uploaded: m_1 (version 1)  U");
     expect(storedText("Copied")({ id: "m_2", version: 1, private: "staff", url: "U", urlExpiresAt: "T" }))
-      .toBe("Copied: m_2 (version 1, private to staff)  U\nThe link works until T; femtocms media url m_2 makes a new one.");
+      .toBe("Copied: m_2 (version 1, private to staff)\nA link that ends: femtocms media url m_2");
+    expect(storedText("Uploaded")({ id: "m_3", version: 1, private: "staff", url: "U", warning: "w" }))
+      .toBe("Uploaded: m_3 (version 1, private to staff)\nA link that ends: femtocms media url m_3\nWarning: w");
   });
 
   it("the media list shows each file's collection in its private column", () => {
@@ -1181,6 +1182,21 @@ describe("commander wiring", () => {
     expect(err.join("")).toBe(`Warning: ${warning}\n`);
   });
 
+  it("collections list prints a restricted column: yes or -", async () => {
+    const r = recorder({ "GET /api/collections": { items: [
+      { ...newsCollection, fields: [{ name: "title", type: "text" }], restricted: false },
+      { ...newsCollection, name: "hr-files", label: "人事", fields: [], public: false, restricted: true },
+    ] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("collections", "list");
+    const rows = out.join("").trimEnd().split("\n").map((l) => l.trim().split(/\s{2,}/));
+    expect(rows).toEqual([
+      ["name", "kind", "fields", "restricted", "label"],
+      ["news", "list", "1", "-", "お知らせ"],
+      ["hr-files", "list", "0", "yes", "人事"],
+    ]);
+  });
+
   it("collections update prints the removed fields and how many entries held a value; --json prints the answer as it is", async () => {
     const removed = [{ field: "sku", entries: 2994 }, { field: "items.note", entries: 1 }];
     const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, removed } });
@@ -1527,7 +1543,7 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+where\s+refused\s+state$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+roles\s+where\s+refused\s+state$/);
     expect(lines[1]).toMatch(/^k_1\s+owner\s+claude-code\s+fcms_AbCdEfGhIjK\s+/);
     expect(lines[2]).toMatch(/^k_2\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+/);
   });
@@ -1558,9 +1574,9 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+where\s+refused\s+state$/);
-    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+-\s+-\s+-\s+-\s+active$/);
-    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+-\s+-\s+-\s+-\s+revoked$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+roles\s+where\s+refused\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+-\s+-\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+-\s+-\s+-\s+-\s+-\s+revoked$/);
     await run("keys", "list", "hanako");
     expect(r.calls[1]!.search).toBe("?user=hanako");
   });
@@ -1595,9 +1611,9 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+-\s+-\s+active$/);
-    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+-\s+-\s+active$/);
-    expect(lines[3]).toMatch(/\s-\s+-\s+-\s+-\s+active$/);
+    expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+-\s+-\s+-\s+expired$/);
+    expect(lines[3]).toMatch(/\s-\s+-\s+-\s+-\s+-\s+active$/);
   });
 
   it("keys create --ip and --host send where (repeatable); without them where is not sent", async () => {
@@ -1709,7 +1725,7 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/limits\s+where\s+refused\s+state$/);
+    expect(lines[0]).toMatch(/limits\s+roles\s+where\s+refused\s+state$/);
     expect(lines[1]).toMatch(/\s-\s+-\s+-\s+active$/);
     expect(lines[2]).toMatch(/\s-\s+ip 203\.0\.113\.0\/24\s+2026-12-19T10:00:00\.000Z\s+active$/);
     expect(lines[3]).toMatch(/\s-\s+ip 203\.0\.113\.0\/24 \+2; host a\.example\.com \+1\s+-\s+active$/);
@@ -1752,6 +1768,20 @@ describe("commander wiring", () => {
       expect(JSON.parse(out.join(""))).toEqual({ key: CHILD, info: childInfo });
     });
 
+    it("--roles sends the table in the users add short form; without --child it is refused before any request", async () => {
+      const r = serve();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("keys", "create", "--child", "--label", "report", "--roles", "reader");
+      expect(r.calls[0]!.json).toEqual({ label: "report", roles: { "*": "reader" } });
+      await run("keys", "create", "--child", "--label", "report", "--roles", "reader,expenses=contributor");
+      expect(r.calls[1]!.json).toEqual({ label: "report", roles: { "*": "reader", expenses: "contributor" } });
+      const hint = "roles narrow only a child key (keys create --child --roles); a user's table is set with users update.";
+      await fails(["sato", "--roles", "reader"], hint);
+      await fails(["sato", "--invite", "--roles", "reader"], hint);
+      await fails(["--child", "--label", "x", "--roles", "reader,editor"], '--roles: give at most one bare role (it stands for "*")');
+      await expect(keysCreate(r.client, "sato", { roles: "reader" })).rejects.toThrow(hint);
+    });
+
     it("a duration becomes a time", async () => {
       const r = serve();
       vi.stubGlobal("fetch", r.fetchImpl);
@@ -1786,7 +1816,7 @@ describe("commander wiring", () => {
         "Make a child key of your own key for one app (needs --label): it shares your key's write limits, ends no later than it, and is revoked with it",
       );
       expect(cmd.options.find((o) => o.long === "--invite")!.description).toBe(
-        "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key",
+        "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key; with --json the answer also holds the ticket (fcmsi_...) alone as ticket",
       );
     });
   });
@@ -1818,6 +1848,63 @@ describe("commander wiring", () => {
     expect(lines[6]).toMatch(/\sip 203\.0\.113\.0\/24 \+1 \+parent\s+-\s+active$/);
     expect(lines[7]).toMatch(/\s\(parent\)\s+-\s+active$/);
     expect(lines[8]).toMatch(/\shost a\.example\.com\s+-\s+active$/);
+  });
+
+  it("a 401 Invalid API key from any command prints the CLI's hint, not the server's", async () => {
+    vi.stubGlobal("fetch", (async () => Response.json({ error: { code: "unauthorized", message: "Invalid API key", hint: "Send the key in the Authorization header" } }, { status: 401 })) as typeof fetch);
+    await expect(run("keys", "list")).rejects.toThrow();
+    expect(err.join("")).toContain("Hint: Check that you copied the whole key (fcms_ and 32 letters and digits). A revoked key cannot be used: ask whoever gave it to you for a new invitation.");
+    expect(err.join("")).not.toContain("Authorization header");
+    err.length = 0;
+    await expect(run("entries", "list", "news")).rejects.toThrow();
+    expect(err.join("")).toContain("Hint: Check that you copied the whole key");
+    expect(err.join("")).not.toContain("Authorization header");
+  });
+
+  it("keys list state: expired for an unrevoked key past its expiry, after revoked, invited and invite expired", async () => {
+    const base = { user: { id: "u_1", name: "hana" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null, where: null, refusedAt: null, expiresAt: "2026-12-10T00:00:00.000Z", expired: true };
+    const r = recorder({
+      "GET /api/keys": {
+        items: [
+          { ...base, id: "k_1" },
+          { ...base, id: "k_2", revokedAt: "2026-12-02T00:00:00.000Z" },
+          { ...base, id: "k_3", invitation: { until: "2099-01-01T00:00:00.000Z", used: false } },
+          { ...base, id: "k_4", invitation: { until: "2020-01-01T00:00:00.000Z", used: false } },
+          { ...base, id: "k_5", invitation: { until: null, used: true } },
+          { ...base, id: "k_6", expired: false, expiresAt: "2099-01-01T00:00:00.000Z" },
+        ],
+      },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/\sexpired$/);
+    expect(lines[2]).toMatch(/\srevoked$/);
+    expect(lines[3]).toMatch(/\sinvited$/);
+    expect(lines[4]).toMatch(/\sinvite expired$/);
+    expect(lines[5]).toMatch(/\sexpired$/);
+    expect(lines[6]).toMatch(/\sactive$/);
+  });
+
+  it("keys list shows a child key's own table in roles, - for none", async () => {
+    const base = { user: { id: "u_1", name: "hana" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null, where: null, refusedAt: null };
+    const r = recorder({
+      "GET /api/keys": {
+        items: [
+          { ...base, id: "k_1", roles: null },
+          { ...base, id: "k_2", parentKeyId: "k_1", roles: { "*": "reader" } },
+          { ...base, id: "k_3", parentKeyId: "k_1", roles: { "*": "reader", payroll: "visitor", expenses: "contributor" } },
+          { ...base, id: "k_4" },
+        ],
+      },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/\s-\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/\s-\s+reader\s+\(parent\)\s+-\s+active$/);
+    expect(lines[3]).toMatch(/\s-\s+reader,expenses=contributor,payroll=visitor\s+\(parent\)\s+-\s+active$/);
+    expect(lines[4]).toMatch(/\s-\s+-\s+-\s+-\s+active$/);
   });
 
   it("keys list and keys revoke help texts", () => {
@@ -1890,6 +1977,23 @@ describe("commander wiring", () => {
     out.length = 0;
     await run("--json", "usage");
     expect(JSON.parse(out.join(""))).toEqual(usage);
+  });
+
+  it("media upload --private prints no signed link; --json prints the API answer unchanged", async () => {
+    const answer = { id: "m_000000000009", filename: "a.pdf", size: 5, version: 1, private: "applications", stableUrl: null, url: "https://cms.test/media/m_000000000009/a.pdf?v=1&exp=9&sig=SECRETSIG", urlExpiresAt: "2026-12-22T00:00:00.000Z" };
+    const served = recorder({ "POST /api/media": answer });
+    vi.stubGlobal("fetch", served.fetchImpl);
+    await run("media", "upload", file("a.pdf", "hello"), "--private", "applications");
+    expect(out.join("")).toBe("Uploaded: m_000000000009 (version 1, private to applications)\nA link that ends: femtocms media url m_000000000009\n");
+    expect(out.join("")).not.toContain("SECRETSIG");
+    out.length = 0;
+    await run("--json", "media", "upload", file("a.pdf", "hello"), "--private", "applications");
+    expect(JSON.parse(out.join(""))).toEqual(answer);
+    out.length = 0;
+    const pub = { id: "m_00000000000a", filename: "a.png", size: 5, version: 1, private: false, url: "https://cms.test/media/m_00000000000a/a.png?v=1" };
+    vi.stubGlobal("fetch", recorder({ "POST /api/media": pub }).fetchImpl);
+    await run("media", "upload", file("a.png", "hello"));
+    expect(out.join("")).toBe(`Uploaded: m_00000000000a (version 1)  ${pub.url}\n`);
   });
 
   it("media upload prints Already uploaded for the server's existing answer; --json keeps existing: true", async () => {

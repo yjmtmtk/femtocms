@@ -336,15 +336,18 @@ describe("the refusal record", () => {
     expect(pending).toHaveLength(0);
   });
 
-  it("key.refuse rows are key rows: a manager sees them (the key's user in reach), an editor never does", async () => {
+  it("key.refuse rows are key rows: a manager sees them (the key's user in reach), the key's user too, another editor never", async () => {
     await call("/api/me", { key: ed.key, ip: OUT });
     const mgr = userCtx("manager", "u_mgr", "mgr");
     expect((await listActivity(mgr, { action: "key.refuse" })).items).toEqual([
       expect.objectContaining({ action: "key.refuse", targetId: ed.id, detail: { ip: OUT, host: "cms.test" } }),
     ]);
     expect((await listActivity(mgr, { action: "key." })).items.map((i) => i.action)).toEqual(["key.refuse"]);
-    expect((await listActivity(userCtx("editor", "u_ed", "ed"), { action: "key.refuse" })).items).toEqual([]);
-    expect((await listActivity(userCtx("editor", "u_ed", "ed"), {})).items).toEqual([]);
+    // A row about its own key (0.37.0), naming the key it was refused on.
+    expect((await listActivity(userCtx("editor", "u_ed", "ed"), { action: "key.refuse" })).items).toEqual([
+      expect.objectContaining({ action: "key.refuse", targetId: ed.id, keyId: ed.id }),
+    ]);
+    expect((await listActivity(userCtx("editor", "u_other", "other"), {})).items).toEqual([]);
   });
 });
 

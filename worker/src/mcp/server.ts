@@ -183,6 +183,8 @@ const whereRule = z.strictObject({ ip: z.array(z.string()).optional(), host: z.a
 // No tool over MCP gives the submitter role (a submitter's key is a public form key, set up with the CLI or the HTTP API).
 /** A role table as the people tools take it: no tool gives submitter (the CLI or the HTTP API does). */
 const roleTable = z.record(z.string(), z.enum(["admin", "manager", "editor", "contributor", "reader", "visitor"]));
+/** A child key's own table, as create_child_key takes it: the core checks its shape and that it is no wider than the caller's. */
+const childRoleTable = z.record(z.string(), z.enum(["reader", "contributor", "editor", "visitor"]));
 /** How far the people tools reach for a manager and a child key; the same text for a root and a child key of one role. */
 const CHILD_REACH = "A manager, or any session that holds a child key (one connected through a sign-in page does),";
 
@@ -217,6 +219,9 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
         description: z.string().optional().describe("What this collection is for."),
         kind: z.enum(["list", "single"]).optional().describe("\"list\" (default) for many entries, \"single\" for exactly one entry."),
         public: z.boolean().optional().describe("Whether published entries can be read without an API key. Default true."),
+        restricted: z.boolean().optional().describe(
+          "Whether the collection is closed to every \"*\" entry of a role table: only users whose roles name it, managers and admins reach it. Default false.",
+        ),
         href: z.string().optional().describe(
           "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id). It takes {slug}, {id}, {status}, {publishedAt}, {unpublishAt}, {createdAt}, {updatedAt} and top-level field names; a placeholder that names nothing is refused. Used for the links in the collection's RSS feed (/feed/<name>).",
         ),
@@ -230,7 +235,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
     registerWrite(server, ctx, "update_collection", {
       annotations: WRITE,
       description:
-        "Update a collection's label, description, public flag or fields. Pass only what changes in `patch`. " +
+        "Update a collection's label, description, public flag, restricted flag or fields. Pass only what changes in `patch`. A switch of `restricted` answers with a warning naming the users who gain or lose access through \"*\". " +
         "`fields`, when present, replaces the whole field list, so call get_collection first and send the full list. The collection name cannot change. " +
         "To rename a field, give the field its new name and `renamedFrom: \"<old name>\"` (top-level fields only): every stored value moves to the new name " +
         "(entries, trash and revisions) in the same step, and the result lists `renamed`. Without renamedFrom, the old name is a removed field and the new name an added one. " +
@@ -243,7 +248,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
       inputSchema: {
         name: collectionName,
         patch: z.record(z.string(), z.unknown()).describe(
-          "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
+          "Properties to change: any of label, description, kind, public, restricted, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
         ),
         allowRemove: z.array(z.string()).optional().describe(
           'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. A removed field\'s values are deleted (kept in each entry\'s revisions).',
@@ -291,7 +296,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       fields: z.array(z.string()).optional().describe("Only return these data fields (e.g. [\"title\"])."),
       expand: z.array(z.string()).optional().describe("Reference fields to expand into full entries instead of ids."),
       status: listStatus.optional().describe(
-        "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request.",
+        "Which entries to list. Default \"published\" (drafts are hidden). Use \"all\" or \"draft\" to see drafts, or \"pending\" for drafts with a review request: these are for staff (contributor or above in that collection), and a contributor sees only the drafts it created. A role that reads no drafts is refused (403), never answered with published entries.",
       ),
       total: countMatches,
     },
@@ -332,7 +337,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       fields: z.array(z.string()).describe(`The number fields to add up, 1-${MAX_STATS_FIELDS} (e.g. ["amount", "qty"]).`),
       filter: listFilter,
       status: listStatus.optional().describe(
-        "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts.",
+        "Which entries to count, as in list_entries. Default \"published\". Use \"all\" or \"draft\" to include drafts: staff only (contributor or above in that collection; a contributor counts only its own drafts). A role that reads no drafts is refused (403).",
       ),
     },
     annotations: READ,
@@ -772,7 +777,7 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
       ? "Give a person access to the collections you work in: creates the user when the name is new (roles is required then: at or below your own role in each collection, with at least one contributor or editor entry), brings back a removed user you invited (with their roles as they were, unless roles is given), or gives an active user you invited a new invitation (their roles never change here; use update_user). " +
         returns + "You never give manager, admin or submitter, or the invite permission (a manager or admin does)."
       : "Give a person access: creates the user when the name is new (roles default to {\"*\": \"editor\"}), brings back a removed user of that name (with their roles as they were, unless roles is given), or gives an active user a new invitation (their roles never change here; use update_user). " +
-        returns + `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).`,
+        returns + `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins and readers (a table of readers only; their note has no MCP line, because a read key cannot use MCP). Submitters are never invited: a submitter gets a key (femtocms keys create <name>).`,
     inputSchema: {
       user: z.string().describe(mine
         ? "The person's name (a new name creates the user), or the name or id (u_...) of a user you invited."
@@ -856,6 +861,9 @@ function registerKeyTools(server: McpServer, ctx: Ctx): void {
       where: whereRule.optional().describe(
         "Where the child key may be used from, inside your key's rule: { ip: [...], host: [...] } (each optional). Leave out to follow your key's rule alone.",
       ),
+      roles: childRoleTable.nullable().optional().describe(
+        "Fewer rights for the child key, such as {\"*\": \"reader\"} or {\"news\": \"contributor\"}: a table of reader, contributor, editor and visitor, never wider than your roles. A later change to your roles narrows the child too. Leave out for your own rights.",
+      ),
     },
     annotations: WRITE,
   }, (args, ctx) => createChildKey(ctx, args));
@@ -866,7 +874,7 @@ function registerActivityTool(server: McpServer, ctx: Ctx): void {
   const list = capsOf(ctx.env).list;
   server.registerTool("list_activity", {
     description:
-      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read; managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
+      "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read (a contributor reads the rows whose entry or file it may read: published entries, its own drafts, its own rows); everyone also sees the rows about their own keys and their own user (who added them, every change of their roles); managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
       "Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. " +
       "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
       "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",

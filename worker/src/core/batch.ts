@@ -4,12 +4,13 @@ import { balanceAssertion, guardRefusal, ledgerOf, lineOf, touchedGroups, type L
 import { collectionFrom, collectionStatement, definitionGuardOf } from "./collections";
 import type { Ctx } from "./context";
 import { d1ErrorText } from "./d1";
-import { SLUG_IN_TRASH_HINT, draftRefWarnings, entryActivity, type EntryRow } from "./entries";
-import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
+import { canRead, slugHint, slugTaken, draftRefWarnings, entryActivity, readFacts, type EntryRow } from "./entries";
+import { collectionNotFound, entryNotFound, FemtoError, invalid, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
-import { mediaOfCollectionSql } from "./media-access";
+import { addedMediaIssues, mediaOfCollectionSql } from "./media-access";
 import { pruneStatement, sameContent } from "./revisions";
+import { foundBy } from "./role-table";
 import type { Collection, Status } from "./types";
 import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { startWrite, storedData, writeStatements, type PlannedWrite, type PlanStart } from "./write-plan";
@@ -82,7 +83,7 @@ export function batchReads(db: D1Database, collection: string, items: unknown[])
     db.prepare(`${ENTRIES_OF} AND e.deleted_at IS NULL AND e.id IN (SELECT value FROM json_each(?))`).bind(collection, JSON.stringify(stringsOf(items, "id"))),
     db.prepare(`${ENTRIES_OF} AND e.slug IN (SELECT value FROM json_each(?))`).bind(collection, slugs),
     db.prepare(
-      "SELECT f.slug, f.entry_id FROM entry_former_slugs f JOIN collections c ON c.id = f.collection_id JOIN entries e ON e.id = f.entry_id " +
+      "SELECT f.slug, f.entry_id, e.status, e.created_by, e.published_at, e.unpublish_at FROM entry_former_slugs f JOIN collections c ON c.id = f.collection_id JOIN entries e ON e.id = f.entry_id " +
         "WHERE c.name = ? AND c.deleted_at IS NULL AND e.deleted_at IS NULL AND f.slug IN (SELECT value FROM json_each(?))",
     ).bind(collection, slugs),
   ];
@@ -90,8 +91,8 @@ export function batchReads(db: D1Database, collection: string, items: unknown[])
 
 /** The checks of the batch itself, in the single writes' order: the caller, the collection, its kind. */
 export function batchCollection(ctx: Ctx, collection: string, reads: D1Result[]): Collection {
+  const c = foundBy(ctx, collection, collectionFrom(reads[0]!));
   assertStaffIn(ctx, collection);
-  const c = collectionFrom(reads[0]!);
   if (!c) throw collectionNotFound(collection);
   if (c.kind === "single") {
     throw new FemtoError("bad_request", `Collection "${c.name}" is a single collection, so batch cannot be used`, {
@@ -103,13 +104,12 @@ export function batchCollection(ctx: Ctx, collection: string, reads: D1Result[])
 
 /** The check of one unique field for every item's value (ledger 13); it must plan onto entries_unique_<field>. */
 export const batchUniqueSql = (field: string): string =>
-  `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at, json_extract(e.data, '$.${field}') AS v FROM entries e ` +
+  `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at, e.status AS status, e.created_by AS created_by, ` +
+  `json_extract(e.data, '$.${field}') AS v FROM entries e ` +
   `WHERE e.collection_id = ? AND json_extract(e.data, '$.${field}') IN (SELECT value FROM json_each(?))`;
 
 const SWAP_HINT = "Another item of this batch moves this value away from the entry that holds it, but items are saved in order, " +
   "so a swap cannot be saved in one batch. Do it in two batches: first move one entry to a temporary value, then set the final values.";
-const slugTaken = (c: Collection, slug: string, hint: string) =>
-  new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint });
 
 const itemError = (index: number, e: FemtoError): ItemError => ({
   index, code: e.code, message: e.message, ...(e.issues ? { issues: e.issues } : {}), ...(e.hint ? { hint: e.hint } : {}),
@@ -172,7 +172,11 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   const rows = (r: D1Result | undefined) => (r?.results ?? []) as EntryRow[];
   const byId = new Map(rows(reads[1]).map((r) => [r.id, r]));
   const bySlug = new Map(rows(reads[2]).filter((r) => r.slug !== null).map((r) => [r.slug!, r]));
-  const former = new Map(((reads[3]?.results ?? []) as { slug: string; entry_id: string }[]).map((r) => [r.slug, r.entry_id]));
+  // An entry the caller cannot read (a contributor and another's draft) is not there for an item (canRead).
+  type Facts = Parameters<typeof readFacts>[0];
+  const readable = (r: Facts) => canRead(ctx, c, readFacts(r));
+  const former = new Map(((reads[3]?.results ?? []) as (Facts & { slug: string; entry_id: string })[])
+    .filter(readable).map((r) => [r.slug, r.entry_id]));
   const errors = new Map<number, FemtoError>();
   const slots: Slot[] = [];
 
@@ -187,12 +191,16 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     }
     if (item.id !== undefined) {
       const row = byId.get(item.id);
-      if (!row) return void errors.set(index, entryNotFound(c.name, item.id));
+      if (!row || !readable(row)) return void errors.set(index, entryNotFound(c.name, item.id));
       return void slots.push({ index, item, row, id: row.id });
     }
     const slug = item.slug as string;
     const row = bySlug.get(slug);
-    if (row?.deleted_at) return void errors.set(index, slugTaken(c, slug, SLUG_IN_TRASH_HINT));
+    // Readable first, a trashed holder included: another's draft in the trash is not told of as being in the trash.
+    if (row && !readable(row)) {
+      return void errors.set(index, create ? slugTaken(c, slug, slugHint(ctx, c, row)) : entryNotFound(c.name, slug));
+    }
+    if (row?.deleted_at) return void errors.set(index, slugTaken(c, slug, slugHint(ctx, c, row)));
     if (row) return void slots.push({ index, item, row, id: row.id });
     if (create) return void slots.push({ index, item, row: null, id: newId("e") });
     const was = former.get(slug);
@@ -259,7 +267,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   const uniqueAsked = uniqueFields.filter((f) => wanted.get(f)!.length > 0);
   const lookupsAsked = media.length > 0 || entries.length > 0;
   let lookups: RefLookups = noLookups();
-  const holders = new Map<string, { id: string; slug: string | null; deleted_at: string | null; v: unknown }[]>();
+  const holders = new Map<string, { id: string; slug: string | null; deleted_at: string | null; status: Status; created_by: string | null; v: unknown }[]>();
   if (planned.length && (lookupsAsked || uniqueAsked.length)) {
     const results = await ctx.db.batch([
       ...(lookupsAsked ? lookupStatements(ctx.db, { media, entries, users: [] }, mediaOfCollectionSql(c.name)) : []),
@@ -283,7 +291,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
 
   // The holders of each unique value, by field and value key (built once: comparing every item with every holder was
   // O(n²) JSON.stringify, most of a 1,000-item batch's CPU).
-  type Holder = { id: string; slug: string | null; deleted_at: string | null; v: unknown };
+  type Holder = { id: string; slug: string | null; deleted_at: string | null; status: Status; created_by: string | null; v: unknown };
   const heldBy = new Map<string, Map<string, Holder[]>>();
   for (const [f, list] of holders) {
     const byValue = new Map<string, Holder[]>();
@@ -352,11 +360,22 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     const holder = to !== null && to !== (s.row?.slug ?? null) ? bySlug.get(to) : undefined;
     if (holder && holder.id !== s.id) {
       const other = byEntry.get(holder.id);
-      errors.set(s.index, slugTaken(c, to!, other && other.slug !== to ? SWAP_HINT : holder.deleted_at ? SLUG_IN_TRASH_HINT : "Use a different slug."));
+      errors.set(s.index, slugTaken(c, to!, other && other.slug !== to ? SWAP_HINT : slugHint(ctx, c, holder)));
       continue;
     }
     writes.set(s.index, done);
   }
+
+  // The files private to the collection that the items add, all in one check (no query when none is added): an item
+  // adding one its writer may not open fails as with a missing file.
+  const ready = planned.filter((s) => writes.has(s.index));
+  const adds = await addedMediaIssues(ctx, c, ready.map((s) => {
+    const w = writes.get(s.index)!;
+    return { before: w.row && storedData(w.row), after: w.change.data };
+  }));
+  ready.forEach((s, n) => {
+    if (adds[n]!.length) errors.set(s.index, invalid(adds[n]!));
+  });
 
   if (errors.size) {
     const failed = [...errors.entries()].sort(([a], [b]) => a - b).map(([i, e]) => itemError(i, e));
@@ -404,7 +423,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     }
   }
 
-  return { items: answer, warnings: batchWarnings(planned.map((s) => writes.get(s.index)!), planned.map((s) => s.index), lookups, ctx) };
+  return { items: answer, warnings: batchWarnings(c, planned.map((s) => writes.get(s.index)!), planned.map((s) => s.index), lookups, ctx) };
 }
 
 /** Added to the hint of a busy write batch: resending is safe because every item names its entry. */
@@ -462,7 +481,9 @@ async function writeFailure(ctx: Ctx, e: unknown, writes: { index: number; w: Pl
  * Draft-reference warnings against the state after the batch: an entry the batch publishes or unpublishes is looked at
  * with its new status and dates. Each text names the item.
  */
-function batchWarnings(writes: PlannedWrite[], indexes: number[], lookups: RefLookups, ctx: Ctx): string[] {
+function batchWarnings(c: Collection, writes: PlannedWrite[], indexes: number[], lookups: RefLookups, ctx: Ctx): string[] {
+  // No public page shows an entry of a collection that is not public, so nothing there is a page that shows too little.
+  if (!c.public) return [];
   const after = new Map(lookups.entries);
   for (const w of writes) {
     const e = after.get(w.id);

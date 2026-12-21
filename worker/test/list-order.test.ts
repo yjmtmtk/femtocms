@@ -62,9 +62,9 @@ describe("list order", () => {
     for (const role of ["public", "admin"] as Role[]) {
       for (const status of statuses) {
         for (const sort of sorts) {
-          const q = buildListQuery(collection, { status, sort, limit: 100 }, role, NOW, 100);
+          const q = buildListQuery(collection, { status, sort, limit: 100 }, { role, userId: null }, NOW, 100);
           // The 0.15.0 statement: the same WHERE, every key wrapped.
-          const { where } = visibleWhere(collection, role, status ?? "published", NOW);
+          const { where } = visibleWhere(collection, { role, userId: null }, status ?? "published", NOW);
           const legacy = `SELECT id FROM entries WHERE ${where.join(" AND ")} ORDER BY ${legacyOrderBy(sort, { title: "json_extract(data, '$.title')" })} LIMIT 101`;
           const got = await idsOf(q.sql, q.binds);
           expect(got, `${role} ${status} ${sort}`).toEqual(await idsOf(legacy, q.binds));
@@ -77,7 +77,7 @@ describe("list order", () => {
   });
 
   it("drafts still come last in status=all", async () => {
-    const q = buildListQuery(collection, { status: "all", limit: 100 }, "admin", NOW, 100);
+    const q = buildListQuery(collection, { status: "all", limit: 100 }, { role: "admin", userId: null }, NOW, 100);
     const ids = await idsOf(q.sql, q.binds);
     // The 24 published entries first, then the 6 drafts (null publishedAt) by createdAt DESC, id ASC.
     expect(ids.slice(-6)).toEqual(["e_000000000024", "e_000000000014", "e_000000000004", "e_000000000029", "e_000000000019", "e_000000000009"]);
@@ -118,7 +118,7 @@ describe("pages that follow nextOffset", () => {
       }
       const small: string[] = [];
       for (let p = 0; p < 25; p++) {
-        const q = buildListQuery(items, { limit: 100, offset: p * 100, sort }, "public", NOW, 100);
+        const q = buildListQuery(items, { limit: 100, offset: p * 100, sort }, { role: "public", userId: null }, NOW, 100);
         small.push(...(await idsOf(q.sql, q.binds)).slice(0, 100));
       }
       expect(new Set(big).size).toBe(2500);

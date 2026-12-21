@@ -132,8 +132,8 @@ export function registerContent(program: Command): void {
     .description("List collections")
     .action(guarded(async (_o: object, cmd: Command) => {
       out(cmd, await collectionsList(clientFor(cmd)), (r) =>
-        humanList(["name", "kind", "fields", "label"], items(r).map((c) => [
-          str(c.name), str(c.kind), String(Array.isArray(c.fields) ? c.fields.length : 0), str(c.label),
+        humanList(["name", "kind", "fields", "restricted", "label"], items(r).map((c) => [
+          str(c.name), str(c.kind), String(Array.isArray(c.fields) ? c.fields.length : 0), c.restricted === true ? "yes" : "-", str(c.label),
         ])));
     }));
   collections

@@ -482,11 +482,11 @@ describe("own child keys", () => {
     expect(out.key).toMatch(KEY_RE);
     expect(out.info).toMatchObject({
       label: "my-app", parentKeyId: info.id, clientId: null, expiresAt, limits: ["5/minute", "100/day"], where: null, revokedAt: null,
-      user: { id: "u_hana", name: "hana" }, prefix: out.key.slice(0, 16), invitation: null,
+      user: { id: "u_hana", name: "hana" }, prefix: out.key.slice(0, 16), invitation: null, roles: null,
     });
     expect(await row(out.info.id)).toMatchObject({
       hash: await hashKey(out.key), parent_key_id: info.id, client_id: null, expires_at: expiresAt, limits: JSON.stringify([{ count: 5, per: "minute" }, { count: 100, per: "day" }]),
-      where_rule: null, user_id: "u_hana",
+      where_rule: null, user_id: "u_hana", roles: null,
     });
     expect((await call("/api/me", { key: out.key })).status).toBe(200);
     expect(JSON.stringify(await logRows("key.create"))).not.toContain(out.key);

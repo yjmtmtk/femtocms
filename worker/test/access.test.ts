@@ -132,7 +132,7 @@ describe("hints", () => {
   it("a reader is forbidden, the public is asked for a key, and non-admins are told to ask an admin", () => {
     expect(thrown(() => assertStaff(userCtx("reader", "u_r", "r")))).toMatchObject({
       code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
-      hint: "A reader can only read published entries. Ask an admin to do this, or to change your role.",
+      hint: "A reader can only read published entries. Ask a contributor or editor there to do this, or whoever manages you (a manager or admin, or the delegate who invited you) to change your roles.",
     });
     expect(thrown(() => assertStaff(createCtx(env, ORIGIN, "public"))))
       .toMatchObject({ code: "unauthorized", hint: "Send the header Authorization: Bearer <API key>." });

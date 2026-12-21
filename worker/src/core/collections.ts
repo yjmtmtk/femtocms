@@ -12,20 +12,20 @@ import { FIELD_NAME_RE, newId } from "./ids";
 import { capsOf } from "./plan";
 import { sameJson } from "./revisions";
 import { changedRuleFields, newlyUniqueFields, ruleWarnings, uniqueWarnings } from "./rule-check";
-import { collectionsSql, readRoleIn } from "./role-table";
+import { collectionsSql, foundBy, readRoleIn } from "./role-table";
 import type { Collection, FieldDef } from "./types";
 import { indexFailureWarnings, indexingWarnings, syncIndexes } from "./sync-indexes";
 
 export interface CollectionRow {
   id: string; name: string; label: string | null; description: string | null;
-  kind: "list" | "single"; public: number; href: string | null; fields: string;
+  kind: "list" | "single"; public: number; restricted: number; href: string | null; fields: string;
   created_at: string; updated_at: string; deleted_at: string | null;
 }
 
 export function toCollection(r: CollectionRow): Collection {
   const c: Collection = {
     id: r.id, name: r.name, label: r.label, description: r.description, kind: r.kind,
-    public: r.public === 1, href: r.href, fields: JSON.parse(r.fields) as FieldDef[],
+    public: r.public === 1, restricted: r.restricted === 1, href: r.href, fields: JSON.parse(r.fields) as FieldDef[],
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
   readFields.set(c, r.fields);
@@ -109,8 +109,9 @@ export async function getCollectionRow(
     ? ctx.db.prepare("SELECT * FROM collections WHERE name = ?").bind(name)
     : collectionStatement(ctx.db, name);
   const row = await stmt.first<CollectionRow>();
-  if (!row) throw collectionNotFound(name);
-  return toCollection(row);
+  const c = foundBy(ctx, name, row ? toCollection(row) : null);
+  if (!c) throw collectionNotFound(name);
+  return c;
 }
 
 // --- the per-request memo (Ctx.memo) ------------------------------------------------------------------
@@ -164,19 +165,18 @@ export async function listCollections(ctx: Ctx): Promise<Collection[]> {
  * (its read did that). Without it, the memo, else one read.
  */
 export async function getCollection(ctx: Ctx, name: string, pre?: Collection | null): Promise<Collection> {
-  let c: Collection | null;
-  if (pre !== undefined) c = pre;
-  else {
-    const memo = memoOf(ctx);
-    const since = memo.byName;
-    if (since.has(name)) c = since.get(name)!;
-    else {
-      const row = await collectionStatement(ctx.db, name).first<CollectionRow>();
-      c = row ? toCollection(row) : null;
-      rememberCollection(ctx, name, c, since);
-    }
-  }
+  const c = pre !== undefined ? pre : await memoizedCollection(ctx, name);
   if (!c || (readRoleIn(ctx, name) === "public" && !c.public)) throw collectionNotFound(name);
+  return c;
+}
+
+/** The live collection `name` (null: none), from the memo, else one read that the memo keeps. No visibility check. */
+async function memoizedCollection(ctx: Ctx, name: string): Promise<Collection | null> {
+  const since = memoMark(ctx);
+  if (since.has(name)) return since.get(name)!;
+  const row = await collectionStatement(ctx.db, name).first<CollectionRow>();
+  const c = row ? toCollection(row) : null;
+  rememberCollection(ctx, name, c, since);
   return c;
 }
 
@@ -211,10 +211,10 @@ export async function createCollection(ctx: Ctx, input: unknown): Promise<Collec
     await ctx.db.batch([
       ctx.db
         .prepare(
-          "INSERT INTO collections (id, name, label, description, kind, public, href, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO collections (id, name, label, description, kind, public, restricted, href, fields, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id, def.name, def.label ?? null, def.description ?? null, def.kind ?? "list",
-          def.public === false ? 0 : 1, def.href ?? null, JSON.stringify(def.fields), now, now),
+          def.public === false ? 0 : 1, def.restricted === true ? 1 : 0, def.href ?? null, JSON.stringify(def.fields), now, now),
       ...logRows(ctx, [{ action: "collection.create", targetType: "collection", targetId: id, collection: def.name, label: def.name }]),
     ]);
   } finally {
@@ -444,6 +444,26 @@ const updateTooLarge = (what: { renames: boolean; removals: boolean }): FemtoErr
     ].join(" "),
   });
 
+/**
+ * The warning of a switch of `restricted`: the active users whose "*" (reader, contributor or editor) is all they have for
+ * the collection, `n` of them, at most 20 names (sorted) then `and <n-20> more`. Empty when nobody is affected.
+ */
+async function restrictedWarnings(ctx: Ctx, c: string, toRestricted: boolean): Promise<string[]> {
+  const { results } = await ctx.db
+    .prepare(
+      "SELECT name FROM users WHERE removed_at IS NULL AND json_extract(roles, '$.\"*\"') IN ('reader', 'contributor', 'editor') " +
+      "AND json_type(roles, ?) IS NULL ORDER BY name",
+    )
+    .bind(`$."${c}"`).all<{ name: string }>();
+  const n = results.length;
+  if (n === 0) return [];
+  const names = results.slice(0, 20).map((r) => r.name).join(", ") + (n > 20 ? ` and ${n - 20} more` : "");
+  return [toRestricted
+    ? `restricted: ${n} user${n === 1 ? "" : "s"} read${n === 1 ? "s" : ""} "${c}" only through "*" and no longer reach${n === 1 ? "es" : ""} it: ${names}. ` +
+      `Give them an entry (users update <name> --roles ...,${c}=<role>) if they should.`
+    : `restricted off: ${n} user${n === 1 ? "" : "s"} now reach${n === 1 ? "es" : ""} "${c}" through "*": ${names}.`];
+}
+
 export type UpdatedCollection = Collection & {
   /** The renames this update applied, with how many entries (trash included) held a value. */
   renamed?: { from: string; to: string; entries: number }[];
@@ -549,7 +569,7 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   }
   const next = {
     label: def.label ?? current.label, description: def.description ?? current.description, kind: def.kind ?? current.kind,
-    public: def.public ?? current.public, href, fields: nextFields,
+    public: def.public ?? current.public, restricted: def.restricted ?? current.restricted, href, fields: nextFields,
   };
   // A switch to public needs a collection that owns no file: checked now for the answer, guarded again in the batch.
   const toPublic = next.public && !current.public;
@@ -557,9 +577,9 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
     throw await privateFilesRefusal(ctx.db, current.name);
   }
   const save = ctx.db
-    .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
+    .prepare("UPDATE collections SET label = ?, description = ?, kind = ?, public = ?, restricted = ?, href = ?, fields = ?, updated_at = ? WHERE id = ?")
     .bind(
-      next.label, next.description, next.kind, next.public ? 1 : 0, next.href, JSON.stringify(next.fields),
+      next.label, next.description, next.kind, next.public ? 1 : 0, next.restricted ? 1 : 0, next.href, JSON.stringify(next.fields),
       ctx.now().toISOString(), current.id,
     );
   const removed = removals.map((r, i) => ({ field: r.label, entries: counts[renames.length + i]! })).filter((r) => r.entries > 0);
@@ -615,6 +635,8 @@ export async function updateCollection(ctx: Ctx, name: string, patch: unknown): 
   // Only an update that changes the fields, or makes the collection public: a label-only update says nothing it has not
   // said before.
   if (def.fields || (updated.public && !current.public)) warnings.push(...titleWarnings(updated));
+  // Only a switch of restricted: one query over users.
+  if (updated.restricted !== current.restricted) warnings.push(...(await restrictedWarnings(ctx, name, updated.restricted)));
   return {
     ...updated,
     ...(renames.length > 0 ? { renamed: renames.map((r, i) => ({ ...r, entries: counts[i]! })) } : {}),

@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import { keysCreate } from "../src/commands/keys";
 import { KEY_STORAGE_LINE, handoverMessage, isWebsiteUrl } from "../../worker/src/core/handover";
-import type { RoleTable } from "../../worker/src/core/roles";
+import { parseRolesArg, type RoleTable } from "../../worker/src/core/roles";
 
-/** The roles that get a handover message (readers and submitters cannot use MCP). */
-type HandoverRole = "contributor" | "editor" | "manager" | "admin";
+/** The roles that get a handover message (a submitter gets a key, not an invitation). */
+type HandoverRole = "reader" | "contributor" | "editor" | "manager" | "admin";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
@@ -20,19 +20,20 @@ const input = (role: HandoverRole, over: Partial<Parameters<typeof handoverMessa
   siteName: "Cafe Demo", userName: "Hana", url: URL_, invitation: TICKET, until: UNTIL, roles: { "*": role } as RoleTable, version: "9.8.7", ...over,
 });
 const ROLE_LINES: Record<HandoverRole, string> = {
+  reader: "Readers read published entries, in collections that are not public too, through the CLI or the HTTP API; a read key cannot use MCP.",
   contributor: "Contributors write drafts and request a review; an editor, manager or admin publishes.",
   editor: "Editors write, publish and unpublish entries.",
   manager: "Managers write, publish and unpublish entries, add and remove managers, editors and contributors, and empty the trash.",
   admin: "Admins also change collections and manage every user and key (the owner's keys: the owner only).",
 };
 
-const note = (role: HandoverRole, website?: string) => [
+const note = (role: HandoverRole, website?: string): string[] => [
   'You are invited to the femtocms CMS "Cafe Demo", as Hana (' + role + ").",
   "CMS:        https://cms.example.com",
   ...(website ? [`Website:    ${website}   (its pages show the CMS content)`] : []),
   `Invitation: ${TICKET}`,
   "It is not a key: exchange it once for your own key, by 2026-12-27 09:30 UTC, with what your environment supports:",
-  "  - an MCP connector (claude.ai, ChatGPT, Claude Code): add https://cms.example.com/mcp and paste the invitation on its sign-in page",
+  ...(role === "reader" ? [] : ["  - an MCP connector (claude.ai, ChatGPT, Claude Code): add https://cms.example.com/mcp and paste the invitation on its sign-in page"]),
   `  - a terminal: npx femtocms login --url https://cms.example.com --key ${TICKET}`,
   `  - an app or a script: POST https://cms.example.com/api/keys/redeem with {"invitation": "${TICKET}"}`,
   "Keep keys in the CLI profile (femtocms login saves them there), the OS keychain or an app's secret settings, never in a chat or an AI's memory.",
@@ -48,7 +49,7 @@ describe("handoverMessage", () => {
   });
 
   it("has the exact role line for every role, and no Website line without a website", () => {
-    for (const role of ["contributor", "editor", "manager", "admin"] as const) {
+    for (const role of ["reader", "contributor", "editor", "manager", "admin"] as const) {
       const lines = handoverMessage(input(role)).split("\n");
       expect(lines).toEqual(note(role));
       expect(lines.some((l) => l.startsWith("Website:"))).toBe(false);
@@ -143,11 +144,12 @@ describe("keys create --invite", () => {
   }
   const posts = <T extends { method: string }>(calls: T[]) => calls.filter((c) => c.method === "POST");
 
-  it("makes an invitation: sends invitation: true, builds the note from the ticket and info.invitation.until, and returns { info, invitation } with no key", async () => {
+  it("makes an invitation: sends invitation: true, builds the note from the ticket and info.invitation.until, and returns { info, invitation, ticket } with no key", async () => {
     const s = server();
     const r = await keysCreate(s.client, "hana", { invite: true });
     expect(posts(s.calls)).toEqual([{ method: "POST", path: "/api/users/hana/keys", json: { invitation: true } }]);
-    expect(Object.keys(r).sort()).toEqual(["info", "invitation"]);
+    expect(Object.keys(r).sort()).toEqual(["info", "invitation", "ticket"]);
+    expect((r as { ticket: string }).ticket).toMatch(/^fcmsi_[A-Za-z0-9]{32}$/);
     expect(r.info).toEqual(ticketInfo);
     const note = (r as { invitation: string }).invitation;
     expect(note).toContain('You are invited to the femtocms CMS "Cafe Demo", as Hana (contributor).');
@@ -259,19 +261,22 @@ describe("keys create --invite", () => {
     expect(posts(s.calls)[0]!.json).toEqual({ invitation: true, label: "cursor" });
   });
 
-  it("--invite for a reader fails before any POST, with the HTTP API hint", async () => {
+  it("--invite for a reader makes the invitation: no MCP connector line, the reader line", async () => {
     const s = server();
-    await expect(keysCreate(s.client, "reader1", { invite: true })).rejects.toMatchObject({
-      hint: "Use this key on a server and read through the HTTP API.",
-    });
-    expect(posts(s.calls)).toEqual([]);
+    const r = (await keysCreate(s.client, "reader1", { invite: true })) as { invitation: string };
+    expect(posts(s.calls)).toHaveLength(1);
+    const lines = r.invitation.split("\n");
+    expect(lines.some((l) => l.includes("MCP connector") || l.includes("/mcp"))).toBe(false);
+    expect(lines).toContain(ROLE_LINES.reader);
+    expect(lines[0]).toContain("as reader1 (reader)");
+    expect(lines.some((l) => l.startsWith("  - a terminal: npx femtocms login"))).toBe(true);
   });
 
   it("--invite for a submitter fails before any POST, like a reader", async () => {
     const s = server();
     await expect(keysCreate(s.client, "form", { invite: true })).rejects.toMatchObject({
       code: "bad_request", message: "form is a submitter, and submitters cannot use MCP, so there is no handover message",
-      hint: "Use this key on a server and write through the HTTP API.",
+      hint: "A submitter gets a key, not an invitation: femtocms keys create form makes one for the form's server.",
     });
     expect(posts(s.calls)).toEqual([]);
   });
@@ -341,7 +346,7 @@ describe("keys create --invite", () => {
     }
   });
 
-  it("prints only the invitation to stdout; --json prints { info, invitation } with no key", async () => {
+  it("prints only the invitation to stdout; --json prints { info, invitation, ticket } with no key", async () => {
     const s = server();
     vi.stubGlobal("fetch", s.fetchImpl);
     vi.stubEnv("FEMTOCMS_URL", "https://cms.example.com");
@@ -352,8 +357,9 @@ describe("keys create --invite", () => {
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "--json", "keys", "create", "Hana", "--invite"]);
     const j = JSON.parse(out.join(""));
-    expect(Object.keys(j).sort()).toEqual(["info", "invitation"]);
-    expect(j.invitation).toContain(`Invitation: ${TICKET}`);
+    expect(Object.keys(j).sort()).toEqual(["info", "invitation", "ticket"]);
+    expect(j.ticket).toMatch(/^fcmsi_[A-Za-z0-9]{32}$/);
+    expect(j.invitation).toContain(`Invitation: ${j.ticket}`);
     expect(out.join("")).not.toContain(NEW_KEY);
   });
 
@@ -368,7 +374,17 @@ describe("keys create --invite", () => {
   it("--invite help says the invitation is exchanged once, within 7 days", () => {
     const create = buildProgram().commands.find((c) => c.name() === "keys")!.commands.find((c) => c.name() === "create")!;
     expect(create.options.find((o) => o.long === "--invite")!.description).toBe(
-      "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key",
+      "Print a short invitation for the person (CMS URL, a one-time invitation they exchange for their own key within 7 days, a link to the docs, role) instead of a key; with --json the answer also holds the ticket (fcmsi_...) alone as ticket",
     );
+  });
+});
+
+describe("keys create --roles help", () => {
+  it("shows an example the server accepts (a visitor entry needs a reader, contributor or editor \"*\")", () => {
+    const sub = buildProgram().commands.find((c) => c.name() === "keys")!.commands.find((c) => c.name() === "create")!;
+    const help = sub.options.find((o) => o.long === "--roles")!.description;
+    expect(help).toContain("such as reader, or reader,payroll=visitor;");
+    expect(help).not.toContain("news=contributor,payroll=visitor");
+    expect(parseRolesArg("reader,payroll=visitor")).toEqual({ "*": "reader", payroll: "visitor" });
   });
 });

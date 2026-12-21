@@ -1,5 +1,5 @@
-// Who may open a file (0.28.0): public files for anyone; a file private to a collection for the keys that read that
-// collection (live, in the key's scope), whatever entries hold or do not hold it; a preview opens its named ids.
+// Who may open a file (0.37.0): public files for anyone; a file private to a live collection for its editors (and above),
+// its uploader, and those who read a live entry of that collection holding it; `held` opens its named ids.
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { createCtx, type Ctx } from "../src/core/context";
@@ -21,23 +21,28 @@ async function opens(ctx: Ctx, ids: string[], opts?: Parameters<typeof mediaOpen
 }
 
 describe("who may open a file", () => {
-  it("each caller opens public files and the private files of the live collections it reads", async () => {
+  it("each caller opens public files, every file where it edits, and the files of entries it reads", async () => {
     const s = await privateSite();
     const all = [s.cv, s.photo, s.pub, s.quotePdf];
-    for (const who of ["owner", "hanako", "ria"]) expect(await opens(ctxOf(who), all)).toEqual(new Set(all)); // admin, contributor, reader: no scope
+    expect(await opens(ctxOf("owner"), all)).toEqual(new Set(all));
     expect(await opens(admin(), all)).toEqual(new Set(all));
+    // A contributor and a reader without scope: the quote's pdf (a published entry), not cv (the owner's draft) or photo (unheld).
+    for (const who of ["hanako", "ria"]) expect(await opens(ctxOf(who), all)).toEqual(new Set([s.pub, s.quotePdf]));
     expect(await opens(ctxOf("sae"), all)).toEqual(new Set([s.cv, s.photo, s.pub])); // editor [applications]
     expect(await opens(ctxOf("rui"), all)).toEqual(new Set([s.pub, s.quotePdf])); // reader [quotes]
     expect(await opens(ctxOf("sam"), all)).toEqual(new Set([s.pub])); // submitter [applications]
     expect(await opens(pub(), all)).toEqual(new Set([s.pub]));
   });
 
-  it("no entry is needed and none counts: drafts, unpublished and trashed entries change nothing", async () => {
+  it("an editor needs no entry; a reader opens a file while a live published entry holds it, its own upload always", async () => {
     const s = await privateSite();
     expect(await opens(ctxOf("sae"), [s.photo])).toEqual(new Set([s.photo])); // no entry holds photo
     await unpublishEntry(ctxOf("owner"), "quotes", s.quote);
-    await trashEntry(ctxOf("owner"), "quotes", s.quote);
+    expect(await opens(ctxOf("rui"), [s.quotePdf])).toEqual(new Set());
+    await env.DB.prepare("UPDATE media SET created_by = 'u_rui' WHERE id = ?").bind(s.quotePdf).run();
     expect(await opens(ctxOf("rui"), [s.quotePdf])).toEqual(new Set([s.quotePdf]));
+    await trashEntry(ctxOf("owner"), "quotes", s.quote);
+    expect(await opens(ctxOf("sae"), [s.quotePdf])).toEqual(new Set()); // sae has no role in quotes
   });
 
   it("an upload no longer opens for its uploader outside the collections it reads", async () => {
@@ -57,17 +62,24 @@ describe("who may open a file", () => {
     expect(await opens(ctxOf("rui"), [s.quotePdf])).toEqual(new Set([s.quotePdf]));
   });
 
-  it("a preview opens the named ids private to the named collection, nothing else", async () => {
+  it("held opens the named ids private to the named collection, nothing else", async () => {
     const s = await privateSite();
-    const preview = { collection: "applications", ids: [s.cv, s.quotePdf] };
-    expect(await opens(pub(), [s.cv, s.photo, s.pub, s.quotePdf], { preview })).toEqual(new Set([s.cv, s.pub]));
+    const held = { collection: "applications", ids: [s.cv, s.quotePdf] };
+    expect(await opens(pub(), [s.cv, s.photo, s.pub, s.quotePdf], { held })).toEqual(new Set([s.cv, s.pub]));
   });
 
   it("builds its SQL without the database, and refuses an unsafe alias", () => {
     expect(mediaOpenSql(pub())).toEqual({ sql: "(m.collection IS NULL)", binds: [] });
     expect(mediaOpenSql(ctxOf("sam"))).toEqual({ sql: "(m.collection IS NULL)", binds: [] });
-    expect(mediaOpenSql(ctxOf("sae"), { alias: "x" }).binds).toEqual([JSON.stringify(["applications"])]);
-    expect(mediaOpenSql(ctxOf("sae"), { alias: "x" }).sql).toContain("x.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL AND name IN");
+    expect(mediaOpenSql(ctxOf("sae"), { alias: "x", min: "editor" })).toEqual({
+      sql: "(x.collection IS NULL OR x.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL AND name IN (SELECT value FROM json_each(?))))",
+      binds: [JSON.stringify(["applications"])],
+    });
+    // A reader everywhere: only the reader band (its uploads and the files of live published entries), bound to its id and now.
+    const ria = mediaOpenSql(ctxOf("ria"), { alias: "x" });
+    expect(ria.sql.startsWith("(x.collection IS NULL OR (x.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL) AND (IFNULL(x.created_by = ?, 0) OR EXISTS")).toBe(true);
+    expect(ria.sql).toContain("instr(e.data, x.id) > 0");
+    expect(ria.binds).toEqual(["u_ria", expect.any(String), expect.any(String)]);
     expect(mediaOfCollectionSql("quotes")).toEqual({ sql: "(m.collection IS NULL OR m.collection = ?)", binds: ["quotes"] });
     expect(() => mediaOpenSql(pub(), { alias: "m; DROP" })).toThrow();
   });

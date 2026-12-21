@@ -145,16 +145,16 @@ export function versionsText(r: unknown): string {
   );
 }
 
-/** One line for an uploaded or replaced item, then the server's warning (a replace that changes the type) if there is one. */
+/** One line for an uploaded or replaced item (a private one without its signed link), then the server's warning (a replace that changes the type) if there is one. */
 export function storedText(verb: string): (r: unknown) => string {
   return (r) => {
     const o = r as Obj;
     if (o.existing === true) return `Already uploaded: ${str(o.id)} (same file)  ${str(o.url)}`;
     const collection = typeof o.private === "string" ? o.private : undefined;
-    const line = `${verb}: ${str(o.id)} (version ${str(o.version)}${collection === undefined ? "" : `, private to ${collection}`})  ${str(o.url)}`;
-    const text = collection !== undefined
-      ? `${line}\nThe link works until ${str(o.urlExpiresAt)}; femtocms media url ${str(o.id)} makes a new one.`
-      : line;
+    // A private file's signed link is a bearer secret: it is never printed here; `media url` makes one that ends.
+    const text = collection === undefined
+      ? `${verb}: ${str(o.id)} (version ${str(o.version)})  ${str(o.url)}`
+      : `${verb}: ${str(o.id)} (version ${str(o.version)}, private to ${collection})\nA link that ends: femtocms media url ${str(o.id)}`;
     return typeof o.warning === "string" ? `${text}\nWarning: ${o.warning}` : text;
   };
 }

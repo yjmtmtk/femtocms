@@ -211,9 +211,11 @@ describe("?preview= and POST /api/:c/:id/preview", () => {
     expect((await post(undefined, readKey)).status).toBe(403);
   });
 
-  it("a contributor creates a preview URL for a draft (core and HTTP)", async () => {
-    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+  it("a contributor creates a preview URL for its own draft (core and HTTP), not for another's", async () => {
     const hanako = userCtx("contributor", "u_hanako", "hanako");
+    const e = await createEntry(hanako, "news", { data: { title: "a" } });
+    const other = await createEntry(admin(), "news", { data: { title: "b" } });
+    await expect(createPreviewUrl(hanako, "news", other.id)).rejects.toMatchObject({ code: "not_found" });
     const direct = await createPreviewUrl(hanako, "news", e.id);
     expect((await SELF.fetch(direct.url)).status).toBe(200);
     const key = await userKey("contributor", "hanako");
@@ -252,7 +254,7 @@ describe("?preview= and POST /api/:c/:id/preview", () => {
 
 describe("renderPreviewPage", () => {
   const collection: Collection = {
-    id: "c_x", name: "news", label: "お知らせ<b>", description: null, kind: "list", public: true, href: null,
+    id: "c_x", name: "news", label: "お知らせ<b>", description: null, kind: "list", public: true, restricted: false, href: null,
     createdAt: "", updatedAt: "",
     fields: [
       { name: "title", type: "text", label: "題名\"'" },

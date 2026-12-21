@@ -10,7 +10,8 @@ import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { hiddenMedia } from "./media-access";
 import { canPublish, isStaff, type Role } from "./roles";
-import { roleIn } from "./role-table";
+import { holderReadable, roleIn } from "./role-table";
+import type { Status } from "./types";
 
 const R2_DELETE_BATCH = 1000;
 
@@ -168,6 +169,14 @@ const mentionedNowhere = (ids: string[]) =>
   `AND NOT EXISTS (SELECT 1 FROM entry_revisions r WHERE ${mentionsAnyMedia(ids, "r.data")}) ` +
   `AND NOT EXISTS (SELECT 1 FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")})`;
 
+/** True when no live entry (of a live collection) and no field default mentions any of these ids: only revisions and trashed entries do. Read only to word a refusal. */
+async function onlyOldMentions(ctx: Ctx, ids: string[]): Promise<boolean> {
+  const live = await ctx.db.prepare(
+    `SELECT 1 ${inUseFrom(ids)} UNION ALL SELECT 1 FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")} LIMIT 1`,
+  ).first();
+  return live === null;
+}
+
 /**
  * Deletes media for good, skipping the trash: only the media's uploader may, for any role, and only while no entry
  * (live or in the trash), kept revision or field default mentions it, so nothing can need it back. All or nothing.
@@ -219,7 +228,9 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
     throw new FemtoError("conflict",
       `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} still mentioned by an entry, a trashed entry, a revision or a field default, so nothing was deleted`, {
         issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `mentioned by ${name}`, received: id }))),
-        hint: "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.",
+        hint: await onlyOldMentions(ctx, used)
+          ? "Only revisions or trashed entries still mention it, and you cannot remove those: move it to the trash instead (femtocms media delete <id>, delete_media over MCP); it is deleted for good when a manager or admin empties the trash."
+          : "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.",
       });
   }
 
@@ -349,27 +360,27 @@ async function purgeMedia(
   return rows.map((r) => r.id);
 }
 
-/** What a caller is told of uses in collections it has no role in: a count, with no collection name and no slug. */
-function inOtherCollections(entries: number, defaults: number): string[] {
+/** What a caller is told of uses it may not name: a count, with no collection name and no slug. */
+export function unnamedUses(entries: number, defaults: number): string[] {
   const out: string[] = [];
-  if (entries) out.push(entries === 1 ? "an entry in another collection" : `${entries} entries in other collections`);
-  if (defaults) out.push(defaults === 1 ? "a field default in another collection" : `${defaults} field defaults in other collections`);
+  if (entries) out.push(entries === 1 ? "an entry you cannot read" : `${entries} entries you cannot read`);
+  if (defaults) out.push(defaults === 1 ? "a field default you cannot read" : `${defaults} field defaults you cannot read`);
   return out;
 }
 
 /**
  * Every entry (live or trashed), revision and collection definition that mentions one of these ids, as names per id:
  * "collection/slug", "a revision of collection/slug", "collection name (field default)". Uses in collections where the
- * caller has no role are counted, not named (see inOtherCollections).
+ * caller is not staff, and entries it cannot read, are counted, not named (see unnamedUses).
  */
 async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
   const [entries, revisions, collections] = await ctx.db.batch([
     ctx.db.prepare(
-      "SELECT e.id, e.slug, c.name, e.data, e.deleted_at AS gone, c.deleted_at AS cgone FROM entries e JOIN collections c ON c.id = e.collection_id " +
+      "SELECT e.id, e.slug, c.name, e.data, e.status, e.created_by, e.deleted_at AS gone, c.deleted_at AS cgone FROM entries e JOIN collections c ON c.id = e.collection_id " +
         `WHERE ${mentionsAnyMedia(ids)} ORDER BY e.rowid`,
     ),
     ctx.db.prepare(
-      "SELECT e.id, e.slug, c.name, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id JOIN collections c ON c.id = e.collection_id " +
+      "SELECT e.id, e.slug, c.name, e.status, e.created_by, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id JOIN collections c ON c.id = e.collection_id " +
         `WHERE ${mentionsAnyMedia(ids, "r.data")} ORDER BY r.rowid`,
     ),
     ctx.db.prepare(`SELECT c.id, NULL AS slug, c.name, c.fields AS data FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")} ORDER BY c.rowid`),
@@ -382,24 +393,31 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
   return uses.byId();
 }
 
-/** A row that mentions media: `id` (an entry's, or a collection's for a field default), `name` its collection, `data` the text searched. */
-type UseRow = { id: string; slug: string | null; name: string; data: string };
+/**
+ * A row that mentions media: `id` (an entry's, or a collection's for a field default), `name` its collection, `data` the text
+ * searched; `status` and `created_by` are the entry's (a revision's row carries its entry's), absent for a field default.
+ */
+type UseRow = { id: string; slug: string | null; name: string; data: string; status?: Status; created_by?: string | null };
 
 /**
  * The names of the rows that mention each of these ids, at most USES_SHOWN per id, each name once. Rows in collections
  * where the caller is not staff (no role, reader or submitter there: drafts, revisions and trashed entries are not theirs to
- * see) are counted (distinct entries, distinct field defaults) and named only by inOtherCollections, after the named ones. `add` takes rows in the order they are to be named; `byId` gives the result.
+ * see) are counted (distinct entries, distinct field defaults), and so are entries it cannot read where it is staff (a
+ * contributor and another's draft, a revision or trashed entry of one); they are told only by unnamedUses, after the named
+ * ones. `add` takes rows in the order they are to be named; `byId` gives the result.
  */
 function namedUses(ctx: Ctx, ids: string[]) {
   const uses = new Map<string, string[]>();
-  const elsewhere = { entry: new Map<string, Set<string>>(), default: new Map<string, Set<string>>() };
+  const unread = { entry: new Map<string, Set<string>>(), default: new Map<string, Set<string>>() };
   return {
     add<R extends UseRow>(rows: R[], label: (r: R) => string, kind: "entry" | "default"): void {
       for (const r of rows) {
         for (const id of ids) {
           if (!r.data.includes(id)) continue;
-          if (!isStaff(roleIn(ctx, r.name))) {
-            elsewhere[kind].set(id, (elsewhere[kind].get(id) ?? new Set()).add(r.id));
+          const hidden = !isStaff(roleIn(ctx, r.name)) ||
+            (r.status !== undefined && !holderReadable(ctx, r.name)({ status: r.status, createdBy: r.created_by ?? null }));
+          if (hidden) {
+            unread[kind].set(id, (unread[kind].get(id) ?? new Set()).add(r.id));
             continue;
           }
           const names = uses.get(id) ?? [];
@@ -410,8 +428,8 @@ function namedUses(ctx: Ctx, ids: string[]) {
       }
     },
     byId(): Map<string, string[]> {
-      for (const id of new Set([...elsewhere.entry.keys(), ...elsewhere.default.keys()])) {
-        uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(elsewhere.entry.get(id)?.size ?? 0, elsewhere.default.get(id)?.size ?? 0)]);
+      for (const id of new Set([...unread.entry.keys(), ...unread.default.keys()])) {
+        uses.set(id, [...(uses.get(id) ?? []), ...unnamedUses(unread.entry.get(id)?.size ?? 0, unread.default.get(id)?.size ?? 0)]);
       }
       return uses;
     },
@@ -457,7 +475,7 @@ async function moveMedia(
   }
   if (force) throw changedWhileSaving();
   // Every entry that mentions any id, in entry order; which ids each one mentions is found here, not in SQL.
-  const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.data ${inUseFrom(unique)} ORDER BY e.rowid`).all<UseRow>();
+  const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.status, e.created_by, e.data ${inUseFrom(unique)} ORDER BY e.rowid`).all<UseRow>();
   const named = namedUses(ctx, unique);
   named.add(rows, (r) => `${r.name}/${r.slug ?? r.id}`, "entry");
   const uses = named.byId();

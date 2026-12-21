@@ -420,6 +420,12 @@
       "version": "0.37.0",
       "render": false,
       "php": false,
+      "text": "Usage (`GET /api/usage`, `femtocms usage`, MCP `get_usage`) now counts only what the caller reads: drafts, revisions and trashed entries only where it reads them, and only the private files it may open. A script that needs the whole site's numbers uses a manager's or admin's key."
+    },
+    {
+      "version": "0.37.0",
+      "render": false,
+      "php": false,
       "text": "Contributors and editors whose role comes from `\"*\"` no longer see the log rows of a collection deleted for good (the trash emptied). To keep a collection's history readable to someone after it is gone, name it in their table, or read the log as a manager or admin."
     },
     {

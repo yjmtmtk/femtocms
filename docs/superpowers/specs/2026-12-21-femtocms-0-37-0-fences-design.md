@@ -72,7 +72,8 @@ role. Only an entry that names the collection gives one.
 - *Planner call:* contexts without a user (cron, preview tokens, the renderer) are unchanged. They have their own role in
   every collection.
 - *Planner call:* **`restricted` is allowed on public collections too.** Visitors and submitters are unaffected (they read
-  published entries of a public collection, as now). A `"*"` user then reads as a visitor there and cannot write. This keeps
+  published entries of a public collection, as now). A `"*"` user then reads as a visitor there, and a write naming it
+  answers as for an unknown name (acceptance fix Low-3, owner decision 6: hide). This keeps
   one meaning ("`"*"` does not reach it") and costs nothing. Restricted plus public suits a `site` collection that only named
   editors change.
 - **Visitor entries** naming a restricted collection are allowed and change nothing. *Planner call:* they are not refused,
@@ -119,12 +120,15 @@ role. Only an entry that names the collection gives one.
   `"*"` the usual `403 This key has no role`, as for any unknown name. Reads answer as for an unknown name too (an entry by
   id, stats and balances: `Collection "hr-files" not found`). There is no restricted hint. The key-caused hint stays: when the user's own
   table names the collection and the key's table does not, the user knows the name.
-- **A restricted public collection is not hidden from reads:** visitors read it, so its existence is public. A write there by
-  a `"*"` user is the usual `403 This key has no role in "site"` with the `Your roles: ...` hint. Only non-public hidden
-  collections answer as unknown names. The flow for a hidden non-public name is the unknown name's flow: its role checks see
-  the role `"*"` gives (so every check an unknown name meets comes first), and every lookup a write uses answers "no such
-  collection" for that caller. Whether a hidden name is public is read through the request's memo, only for hidden names;
-  the authentication statement is unchanged.
+- **A restricted public collection is not hidden from reads:** visitors read it, so its existence is public, and the hidden
+  caller reads it as a visitor (lists, an entry by id, a single). *Acceptance fix (Low-3, owner decision 6: hide):* a write or a
+  staff read (revisions, a preview) naming it answers exactly as for an unknown name, as for a non-public hidden one. Before
+  the fix a `"*"` editor got `403 This key has no role in "site"` with `Your roles: editor.` (the hidden name left out, so the
+  line read as if it had the role); the cause was a public exception in `readsAsUnknown` and `foundBy`. Now every hidden
+  name runs the unknown name's flow on writes and staff reads: its role checks see the role `"*"` gives (so every check an
+  unknown name meets comes first), and every lookup a write uses (`foundBy`) answers "no such collection" for that caller.
+  Entry reads use `readableBy`, which finds a hidden public collection. No read of the collection is needed to decide (the
+  memo pre-read `settleHidden` is gone); the authentication statement is unchanged.
 - **"Your roles" lines** (refusal hints, the MCP instructions line, an invitation's `within yours (...)`) describe the
   effective table with the hidden names left out (an empty rest is `none`). A name the table writes is described as written:
   `{"*": "editor", "hr-files": "visitor"}` reads `editor in every other collection; none in hr-files`. `users list`, `login`
@@ -192,7 +196,7 @@ Each path, with what it now does for a contributor:
 | Refusals that name entries (media delete, collection trash, `namedUses`) | name only entries it can read; count the rest without naming them (the 0.36.0 rule for readers, extended) |
 | `createdBy`, `updatedBy`, `reviewRequested` | shown on the entries it reads, as for staff |
 | Private files of others' drafts | closed by item 3 |
-| Usage counts | entries and drafts it can read (the read rule, as 0.36.0 made usage follow it) |
+| Usage counts | entries and drafts it can read (the read rule, as 0.36.0 made usage follow it). *Acceptance fix (Med-1):* exactly what it reads, per collection: editor or above everything; contributor published entries and its own drafts (their revisions and trashed ones), and the private files it may open; reader the live published entries and the private files it may open, no draft, revision or trashed entry (it lists none); hidden or unread collections nothing. Files are judged on usage's own scan (uploader, or held by a live entry it reads), no extra statement. A caller that is an editor or above everywhere (`{"*": "editor"}` and up) counts as before |
 
 ### Activity log for a contributor
 
@@ -336,7 +340,10 @@ entries.
 - The values are `reader`, `contributor`, `editor` and `visitor`, in the "everyone else" shape of 0.36.0 (`visitor` only next
   to a `"*"` of reader or above). *Planner call:* no `manager`, `admin` or `submitter`. A child that keeps a manager's rights
   just leaves `roles` out. Anything else is `422 validation_failed` with issues on `roles.<key>`, message
-  `a child key's table takes reader, contributor, editor and visitor`.
+  `a child key's table takes reader, contributor, editor and visitor`. *Acceptance fix (Low-2):* the hint names only what a
+  child key takes: `A child key's table names collections and an optional "*" set to reader, contributor or editor (visitor
+  takes one collection out of "*"), no wider than yours: {"*": "reader"} or {"*": "reader", "payroll": "visitor"}. Leave roles
+  out for your own rights.` (the generic table hint listed admin, manager and submitter).
 - **Never wider**, checked when the key is made: `widerKeys(expand(child), callerTable)` must be empty, where `callerTable` is
   the parent's expanded table. A parent is always a root key, so it has no table of its own. Otherwise
   `403 forbidden` `A child key gets no more than you have`, hint
@@ -360,7 +367,11 @@ entries.
   it. An effective table with no entry (the user lost every collection the child named) reads as a visitor everywhere. The
   builder makes sure nothing assumes a non-empty table (`topRole` of an empty table).
 - *Planner call:* **a child key with its own table never invites** (`canInvite` reads as false for it). A narrowed key is for
-  a script, and people actions stay with the person's own keys.
+  a script, and people actions stay with the person's own keys. *Acceptance fix (Low-2):* it is told so:
+  `403 A child key with its own roles never invites or manages people`, hint `A child key made with roles never invites,
+  whatever your own rights. If you may invite, use your own key or a child key made without roles.` (it was told to ask for
+  the invite permission it may already have), and `A child key cannot manage keys` says `A child key made with roles never
+  invites people either` to it instead of `a child key may still invite people`.
 - The delegate guards (`d.roles = ?`) keep comparing the stored text. `CallerUser` gains the stored table text for those
   guards, next to the effective table.
 
@@ -386,6 +397,10 @@ entries.
   hint `Exchange it in a terminal (npx femtocms login --url <site> --key <invitation>) or with POST /api/keys/redeem.`
 - The "Be invited" row of the reference's own-keys table reads `yes` for reader (by whoever manages them: an admin).
 - An invited reader reads their own `key.redeem` and `key.reuse` rows (item 5).
+- *Acceptance fix (Low-4):* a manager's refusal to change a reader (`A manager cannot change a reader`) no longer calls every
+  reader a service account: hint `A table of readers only (a person who reads, such as an auditor, or a service such as a
+  website's server) is invited and looked after only by an admin. Ask the site's administrator.` The `canInvite` problem for
+  such a table reads `it works in no collection to invite people into`.
 
 ## 8. Small fixes (approved)
 
@@ -483,6 +498,9 @@ UPDATE settings SET value = '20' WHERE key = 'schema_version';
 - **A write that adds a file private to the collection which the writer may not open is refused** (`422`, worded as a
   missing file). A submitter's draft may name only files it uploaded.
 - Readers now get `200` from `GET /api/activity` (their own key and user rows), where they got `403`.
+- Usage (`GET /api/usage`, `femtocms usage`, MCP `get_usage`) now counts only what the caller reads: drafts, revisions and
+  trashed entries only where it reads them, and only the private files it may open. A script that needs the whole site's
+  numbers uses a manager's or admin's key. (Added by the acceptance fix Med-1.)
 - CLI output: `keys list` shows `expired`; `media upload` of a private file no longer prints the link; `keys create --invite
   --json` gains `ticket`. Scripts that parsed the human output may need a look.
 
@@ -493,11 +511,20 @@ UPDATE settings SET value = '20' WHERE key = 'schema_version';
 - **Lists for a contributor:** `(status = 'published' OR created_by = ?)`. With `status=draft` it is
   `status = 'draft' AND created_by = ?` on `entries_status`, the same reads as before or fewer.
 - **Opening a private file as a reader or contributor:** the `EXISTS` scans the live (readable) entries of that collection
-  until a match. One open (the media URL, `media url`, `media get`) reads at most the collection's entries. The `media list`
-  of a contributor evaluates it for each candidate row of a page, so a page can read up to (page size x the collection's
-  entries) rows in the worst case. *Planner call:* accepted for 0.37.0 (private collections are small in practice; an
-  editor's and an uploader's rows skip it, as do public files), measured in acceptance step 10. An entry-to-media table is
-  the remedy if it proves costly, and it is not built now (remove before add).
+  until a match. One open (the media URL, `media url`, `media get`) reads at most the collection's entries.
+- **Lists of files (acceptance fix):** acceptance measured 1,371 rows for a contributor's 100-file `media list` page (28
+  media, 327 entries): the `EXISTS` ran per candidate row, so (page x entries). `mediaOpenSql({ many: true })` (the media list
+  and its count, the media of the trash list, the contributor band of the log) makes the held list once per statement
+  instead (`heldOnce`, a non-correlated list subquery): it reads each live readable entry of the band's collections that hold
+  a file the caller did not upload once, splits its text at every `m_` (quoted as a JSON string, so it becomes a JSON array
+  whose items after the first start with `m_`; an id never holds another `m_`, so each place it occurs starts an item) and
+  looks the first 14 characters of each item up as a media id. An entry over 200,000 characters is checked with `instr`
+  against each file of its collection instead, so no quoted copy nears D1's 2 MB value limit. Rows: the band's private
+  files, the collections, those entries once and one lookup per `m_`; no schema change. Local rows read (miniflare) for a
+  contributor with 100 files it may not open: media list page 30,236 → 549 (300 entries), 100,236 → 1,249 (1,000 entries);
+  log page 39,120 → 1,005 and 229,153 → 2,038. The files the shown entries hold (`held`) now come first in the condition,
+  so a reader's page of 100 entries each holding a private file reads 400 rows (5,451 before). An entry-to-media table stays
+  unbuilt.
 - **Entry answers:** no extra query for the files of the entry shown (see item 3).
 - **Writes:** one `hiddenMedia` query, only when new private ids appear in the data.
 - **Activity log:** the contributor and own-rows terms are primary-key lookups per row seen. A collection update with
@@ -512,8 +539,8 @@ UPDATE settings SET value = '20' WHERE key = 'schema_version';
   collection; `{"*": "reader", "hr-files": "reader"}` does; a manager and an admin do; `{"*": "editor"}` writing there
   gets exactly what a write into an unknown collection gets (every route side by side, HTTP and MCP), no "Your roles" line
   names it, `{"*": "editor", "hr-files": "visitor"}` gets the ordinary `403` naming it as written, and prune leaves its files
-  alone; a restricted public collection reads as public to everyone and is written only by named users (others get the
-  ordinary `403` with the `Your roles` hint); switching on and off takes effect on the next request; the update
+  alone; a restricted public collection reads as public to everyone and is written only by named users (a `"*"` it does not
+  reach gets exactly an unknown name's answer); switching on and off takes effect on the next request; the update
   answer's warnings name the right users (20 and more); a delegate cannot give it without naming it, and an invitee's `"*"`
   passes against it; `widerInvitees` with a restricted collection; `collection.update` row; export and import round trip;
   import of a file without `restricted`; a bad value refused.
@@ -583,8 +610,8 @@ contributor in each, an auditor with `{"*": "reader"}`), then `upgrade` to 0.37.
   reference, the MCP instructions and the update warning. Owner answer 1 keeps the default `false`.
 - **Workflows where contributors read each other's drafts** (peer review, a shared board) stop working. This is in Action
   needed. Such users become editors in that collection, or get a user each (as the reference already advises for agents).
-- **Media open cost** on large private collections and contributor media lists (see Performance). It is measured in
-  acceptance. The remedy (an entry-to-media table) is known and not built now.
+- **Media open cost** on large private collections and contributor media lists (see Performance). Acceptance measured it;
+  lists of files now check once per statement. An entry-to-media table stays the remedy for single opens if they prove costly.
 - **Hidden-id writes.** The write check must cover every way an id enters data (fields, lists, Markdown, batch, `PUT`,
   revision restore). The test plan lists each one. A gap would reopen item 3.
 - **Effective tables in two places.** The stored table (guards, `users list`, export) and the effective table (every access

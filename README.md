@@ -110,7 +110,7 @@ While you build, these work on the local site as they are. For a teammate, run t
 | `entries batch <collection> --file <items.json>` | Create or update many entries from a JSON file, in batches of the site's size; each batch is all or nothing. |
 | `entries revisions` / `entries restore-revision` | List an entry's earlier versions, or bring one back. |
 | `users …` / `keys …` | Add users with a role table, then invite them (`users add <name> --roles contributor`, then `keys create <name> --invite`); `users update` changes roles, the invite permission or the name; `keys rotate` gives your own key a new secret. |
-| `activity` | See what happened on the site, who did it and why (`--since 1d`, `--user <name>`; what your role may read). Every write command takes `-m "<why>"`. |
+| `activity` | See what happened on the site, who did it and why (`--since 1d`, `--user <name>`; what your role may read), or what changed since your last look (`--after <id>`, the `Next:` value it printed last time). Every write command takes `-m "<why>"`. |
 | `webhook [url]` | Rebuild a static site when the public content changes (production only; `webhook --clear` removes it). |
 | `export` / `import` / `login` / `logout` | Backups and saved connections. |
 

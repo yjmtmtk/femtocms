@@ -3,7 +3,7 @@ import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from 
 import { balanceAssertion, guardRefusal, ledgerIssues, ledgerOf, lineOf, touchedGroups } from "./balance";
 import {
   collectionFrom, collectionStatement, definitionGuardOf, getCollection, memoMark,
-  rememberCollection, toCollection, type CollectionRow,
+  rememberCollection, settleHidden, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
 import { d1ErrorText, isUniqueViolation } from "./d1";
@@ -16,7 +16,7 @@ import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
-import { readRoleIn, roleIn, seesDraftsOf, viewerIn } from "./role-table";
+import { readRoleIn, readsAsUnknown, roleIn, seesDraftsOf, viewerIn } from "./role-table";
 import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -144,13 +144,15 @@ function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
 
 /**
  * Writes: a collection where the caller has no role, then readers and the public are turned away before anything about the
- * collection is told (`check`, assertStaffIn by default: both in that order), then a missing collection, then a missing
- * entry or one the caller cannot read (canRead). The caller then checks the edit rule.
+ * collection is told (`check`, assertStaffIn by default: both in that order; a hidden name, read first by settleHidden, is
+ * judged as an unknown one), then a missing collection, then a missing entry or one the caller cannot read (canRead). The
+ * caller then checks the edit rule.
  */
 async function writeTarget(
   ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined,
   check: (ctx: Ctx, collection: string) => unknown = assertStaffIn,
 ): Promise<{ c: Collection; row: EntryRow }> {
+  await settleHidden(ctx, collection);
   check(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(t, collection);
@@ -228,7 +230,9 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
   const t = await targetOf(ctx, collection, idOrSlug, pre, { formerSlug: true });
   const c = liveCollection(t, collection);
   const label = idOrSlug ?? collection;
-  if (readRoleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
+  if (readRoleIn(ctx, c.name) === "public" && !c.public) {
+    throw readsAsUnknown(ctx, c.name, c) ? collectionNotFound(collection) : entryNotFound(collection, label);
+  }
   const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
   if (!row || !canRead(ctx, c, readFacts(row))) throw entryNotFound(collection, label);
   return toRecord(row);
@@ -366,6 +370,7 @@ async function checkedWrite(ctx: Ctx, c: Collection, s: PlanStart, row: EntryRow
  * getCollection would not); a submitter sets no publish times and writes no single collection.
  */
 export async function createEntry(ctx: Ctx, collection: string, input: EntryInput, pre?: Target): Promise<EntryRecord> {
+  await settleHidden(ctx, collection);
   assertCanCreate(ctx, input.status ?? "draft", collection);
   const submitter = roleIn(ctx, collection) === "submitter";
   if (submitter && (input.publishedAt !== undefined || input.unpublishAt !== undefined)) {
@@ -509,6 +514,7 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
 export async function putSingle(
   ctx: Ctx, collection: string, input: { data: unknown; status?: Status }, pre?: Target,
 ): Promise<EntryRecord> {
+  await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(t, collection);
@@ -528,6 +534,7 @@ export async function putSingle(
 export async function restoreRevision(
   ctx: Ctx, collection: string, idOrSlug: string, revisionId: string, pre?: Target,
 ): Promise<EntryRecord> {
+  await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(t, collection);

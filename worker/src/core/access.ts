@@ -4,7 +4,7 @@
 // managers and admins write anything. Readers, submitters and contributors can never change what the public site shows.
 import type { CallerKey, CallerUser, Ctx } from "./context";
 import { FemtoError, authRequired } from "./errors";
-import { assertRoleIn, publicMediaRole, roleIn } from "./role-table";
+import { assertRoleIn, publicMediaRole, roleIn, shownRoles } from "./role-table";
 import { canManagePeople, canPublish, isStaff, type Role } from "./roles";
 import type { Status } from "./types";
 
@@ -29,17 +29,17 @@ export function assertStaff(ctx: Ctx): void {
   throw deny(STAFF_MESSAGE, staffHint(ctx.role));
 }
 
-/** A refusal's hint for the role in `collection`: prefixed by `Your role in "<c>" is <role>. ` when the table has more than one entry. */
+/** A refusal's hint for the role in `collection`: prefixed by `Your role in "<c>" is <role>. ` when the table (its hidden names left out) has more than one entry. */
 const inHint = (ctx: Ctx, collection: string, role: Role, hint: string): string =>
-  ctx.user && Object.keys(ctx.user.roles).length > 1 ? `Your role in "${collection}" is ${role}. ${hint}` : hint;
+  ctx.user && Object.keys(shownRoles(ctx.user)).length > 1 ? `Your role in "${collection}" is ${role}. ${hint}` : hint;
 
 /**
- * A staff role in `collection`: assertRoleIn (no role there is refused first, whatever the role elsewhere), then a role below
- * contributor there is refused with assertStaff's message. Returns the role in the collection.
+ * A staff role in `collection`: assertRoleIn (no role there is refused first, whatever the role elsewhere; a hidden name is
+ * judged as an unknown one), then a role below contributor there is refused with assertStaff's message. Returns the role in
+ * the collection. `known`: the collection as the caller read it, for assertRoleIn.
  */
-export function assertStaffIn(ctx: Ctx, collection: string): Role {
-  assertRoleIn(ctx, collection);
-  const role = roleIn(ctx, collection);
+export function assertStaffIn(ctx: Ctx, collection: string, known?: { public: boolean } | null): Role {
+  const role = assertRoleIn(ctx, collection, known);
   if (isStaff(role)) return role;
   if (role === "public") throw authRequired();
   throw deny(STAFF_MESSAGE, inHint(ctx, collection, role, staffHint(role)));
@@ -66,8 +66,7 @@ export function assertCanPublish(ctx: Ctx, collection: string): void {
  * collection); everyone else needs staff, and publish for a published entry.
  */
 export function assertCanCreate(ctx: Ctx, status: Status, collection: string): void {
-  assertRoleIn(ctx, collection);
-  if (roleIn(ctx, collection) === "submitter") {
+  if (assertRoleIn(ctx, collection) === "submitter") {
     if (status === "draft") return;
     throw submitterCreateDenied("A submitter key cannot publish");
   }

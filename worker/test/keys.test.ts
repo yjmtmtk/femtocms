@@ -567,7 +567,7 @@ describe("authMiddleware", () => {
   it("contexts carry no user for public callers and internal contexts", () => {
     expect(createCtx(env, ORIGIN, "admin").user).toBeNull();
     expect(createCtx(env, ORIGIN, "public", { id: "u_x", name: "x" }).user).toBeNull();
-    const none = { keyRoles: null, implicit: [], restricted: [], canInvite: false };
+    const none = { keyRoles: null, hidden: [], restricted: [], canInvite: false };
     expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", roles: { "*": "reader" }, storedRoles: { "*": "reader" }, ...none });
     expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", roles: { news: "editor" }, storedRoles: { news: "editor" }, ...none });
     // Without a table, the role stands for "*", stored and effective alike.
@@ -591,7 +591,7 @@ describe("authMiddleware", () => {
       role: "editor",
       user: {
         id: "u_ann", name: "ann", roles: { news: "editor", docs: "editor" }, storedRoles: { news: "editor", docs: "editor" }, keyRoles: null,
-        implicit: [], restricted: [], canInvite: false,
+        hidden: [], restricted: [], canInvite: false,
       },
       keyId: parent.info.id, rootKeyId: parent.info.id,
       limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, ownWhere: null, refusedAt: null,

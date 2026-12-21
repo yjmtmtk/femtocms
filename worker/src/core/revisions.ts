@@ -1,10 +1,10 @@
 import { assertStaff } from "./access";
-import { getCollectionRow } from "./collections";
+import { getCollectionRow, settleHidden } from "./collections";
 import type { Ctx } from "./context";
 import { canRead, readFacts, type EntryRow } from "./entries";
-import { entryNotFound, FemtoError } from "./errors";
+import { collectionNotFound, entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
-import { roleIn } from "./role-table";
+import { missingToWrite, roleIn } from "./role-table";
 import { isStaff } from "./roles";
 import type { Collection, Status } from "./types";
 import { nameOf, userNames } from "./users";
@@ -170,6 +170,9 @@ function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): R
  */
 async function revisionsTarget(ctx: Ctx, collection: string, idOrSlug: string): Promise<{ c: Collection; entry: EntryRow }> {
   assertStaff(ctx);
+  // A hidden collection answers as an unknown name: missing where "*" would let that name through, else not found below.
+  await settleHidden(ctx, collection);
+  if (missingToWrite(ctx, collection)) throw collectionNotFound(collection);
   if (!isStaff(roleIn(ctx, collection))) throw entryNotFound(collection, idOrSlug);
   const c = await getCollectionRow(ctx, collection);
   const entry = await entryRowWithTrash(ctx, c, idOrSlug);

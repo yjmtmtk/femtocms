@@ -105,12 +105,30 @@ role. Only an entry that names the collection gives one.
 - **`GET /api/collections` / `list_collections`** show `restricted` on each collection, but only to callers who list the
   collection: a `"*"` reader never sees a restricted collection at all. `collections list` (CLI) shows a `restricted` column
   (`yes` or `-`).
-- **Refusals.** A write in a restricted collection where `"*"` would have given a role is the usual
-  `403 This key has no role in "hr-files"`. The hint becomes
-  `"hr-files" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update <you> --roles ...,hr-files=<role>).`
-  The builder tells this case apart by the implicit entries (it keeps the list of names it added).
-- **"Your roles" lines** (MCP instructions, refusal hints) describe the expanded table, so a restricted collection reads
-  `none in hr-files`. *Planner call:* that is true and useful. `users list`, `login` and `GET /api/me` show the stored table.
+- **Hidden from those it does not reach** (owner decision 6). A restricted collection that the caller's effective table gives
+  no role and that neither the user's table nor the calling key's own table names is **hidden** from the caller
+  (`CallerUser.hidden`, from authentication). A name either table writes, even as `visitor`, is never hidden.
+- **Refusals.** A write naming a hidden collection answers exactly as a write naming an unknown collection, on every channel
+  (HTTP API, MCP, the CLI through the HTTP API) and every route: create, `PUT` of a single collection, update, delete,
+  publish, unpublish, request-review, batch, preview, revisions and their restore, a restore from the trash (an unknown id:
+  `"<id>" not found in the trash`), and uploads or copies into its private files. For a `"*"` of contributor or editor that
+  is `404 not_found` `Collection "hr-files" not found` with the unknown-collection hint (for an upload or a copy, the `400`
+  `There is no collection "hr-files"` an unknown name gets there); a `"*"` reader gets the staff refusal and a table without
+  `"*"` the usual `403 This key has no role`, as for any unknown name. Reads answer as for an unknown name too (an entry by
+  id, stats and balances: `Collection "hr-files" not found`). There is no restricted hint. The key-caused hint stays: when the user's own
+  table names the collection and the key's table does not, the user knows the name.
+- **A restricted public collection is not hidden from reads:** visitors read it, so its existence is public. A write there by
+  a `"*"` user is the usual `403 This key has no role in "site"` with the `Your roles: ...` hint. Only non-public hidden
+  collections answer as unknown names. The refusal is decided where the collection is known (read anyway, through the
+  request's memo, and read only for hidden names); the authentication statement is unchanged.
+- **"Your roles" lines** (refusal hints, the MCP instructions line, an invitation's `within yours (...)`) describe the
+  effective table with the hidden names left out (an empty rest is `none`). A name the table writes is described as written:
+  `{"*": "editor", "hr-files": "visitor"}` reads `editor in every other collection; none in hr-files`. `users list`, `login`
+  and `GET /api/me` show the stored table.
+- **Accepted residuals** (not hidden, by design): (a) a collection definition the caller can read may name a hidden collection
+  (a reference field's target): definitions are written by admins. (b) The never-wider check for delegated invites and child
+  key tables still refuses a table naming a hidden collection (`Wider than yours in: hr-files ...`), which tells the caller
+  the name is a restricted collection: the bound must hold, and the caller typed the name.
 - **Never wider (delegated invites, and child keys in item 6).** Both tables are expanded before `widerKeys` compares them.
   A delegate with `{"*": "editor"}` cannot give `{"hr-files": "reader"}` when `hr-files` is restricted
   (`Wider than yours in: hr-files (reader; you are visitor).`), and an invitee's `"*"` never reaches a restricted collection,
@@ -407,7 +425,7 @@ UPDATE settings SET value = '20' WHERE key = 'schema_version';
   reads only the partial index, so its cost is the number of restricted collections. *Left to the builder:* skip the subquery
   with a `CASE` on the table's `"*"` when no expansion can apply (no `"*"` of reader, contributor or editor) and the key has
   no table.
-- `callerFromKeyRow` builds the effective table (expand, then meet) and keeps the stored text and the implicit names.
+- `callerFromKeyRow` builds the effective table (expand, then meet) and keeps the stored text and the hidden names.
 - `toCollection` / `CollectionRow` / the collection object gain `restricted`. The zod `baseShape` gains
   `restricted: z.boolean().optional()`.
 - Upgrade prints the Action needed below. `dev`, `deploy` and `upgrade` apply it like every migration since version 3.
@@ -477,9 +495,11 @@ UPDATE settings SET value = '20' WHERE key = 'schema_version';
   `meet` (every pair of ranks, `"*"` none, visitor entries, an empty result); `checkedKeyRoles` (valid and invalid shapes);
   `widerKeys` over expanded tables (restricted named in one, both or neither); `describeRoles` on an expanded table.
 - **Restricted:** `{"*": "reader"}` does not list, read, expand into, stat, open files of, or see log rows of a restricted
-  collection; `{"*": "reader", "hr-files": "reader"}` does; a manager and an admin do; `{"*": "editor"}` cannot write there
-  (`This key has no role` with the restricted hint) and prune leaves its files alone; a restricted public collection reads as
-  public to everyone and is written only by named users; switching on and off takes effect on the next request; the update
+  collection; `{"*": "reader", "hr-files": "reader"}` does; a manager and an admin do; `{"*": "editor"}` writing there
+  gets exactly what a write into an unknown collection gets (every route side by side, HTTP and MCP), no "Your roles" line
+  names it, `{"*": "editor", "hr-files": "visitor"}` gets the ordinary `403` naming it as written, and prune leaves its files
+  alone; a restricted public collection reads as public to everyone and is written only by named users (others get the
+  ordinary `403` with the `Your roles` hint); switching on and off takes effect on the next request; the update
   answer's warnings name the right users (20 and more); a delegate cannot give it without naming it, and an invitee's `"*"`
   passes against it; `widerInvitees` with a restricted collection; `collection.update` row; export and import round trip;
   import of a file without `restricted`; a bad value refused.
@@ -562,7 +582,7 @@ contributor in each, an auditor with `{"*": "reader"}`), then `upgrade` to 0.37.
 
 ## Left to the builder
 
-- Helper names (`expandTable`, `meetTables`, `checkedKeyRoles`), where the implicit restricted names are kept, how
+- Helper names (`expandTable`, `meetTables`, `checkedKeyRoles`), where the hidden names are kept, how
   `visibleWhere` and `canRead` receive the caller's id, and the test layout.
 - The `CASE` that skips the restricted subquery when no expansion can apply.
 - Exact wording of the new hints, within the meaning given here, and how the CLI lays out the `restricted` and `roles`
@@ -586,3 +606,7 @@ The owner answered the five questions exactly as recommended.
    the lines they can list (DR-29). Documented in the reference. The balance is the number the rule protects.
 5. **Key tables only on child keys.** A narrower person is a narrower user (a table), and a narrower program is a child key of
    the person who runs it. `roles` on any other key creation or invitation is refused.
+6. **Restricted collections stay hidden from callers they do not reach** (owner decision after Task 4, option A). "Your roles"
+   descriptions leave them out entirely; a write naming one, on any route, answers as for an unknown collection, never with a
+   restricted hint; anything else that would tell such a caller its name or existence behaves the same way. Visitor entries
+   an admin wrote explicitly are unchanged and shown as written.

@@ -422,23 +422,21 @@ describe("restricted collections (0.37.0)", () => {
     const t = userCtx({ "*": "editor" }, "u_t", "t", undefined, { restricted: R });
     expect(t.user!.roles).toEqual({ "*": "editor", ledger: "visitor" });
     expect(t.user!.storedRoles).toEqual({ "*": "editor" });
-    expect(t.user!.implicit).toEqual(["ledger"]);
+    expect(t.user!.hidden).toEqual(["ledger"]);
     expect([roleIn(t, "ledger"), readRoleIn(t, "ledger"), roleIn(t, "news")]).toEqual(["public", "public", "editor"]);
     expect(collectionsAtLeast(t, "reader")).toEqual({ all: true, except: ["ledger"] });
     expect(publicMediaRole(t)).toBe("editor");
+    // Hidden: a write answers as for an unknown collection, whose name an editor's "*" lets through to no collection.
     const e = thrown(() => assertRoleIn(t, "ledger"))!;
-    expect([e.code, e.message, e.hint]).toEqual([
-      "forbidden", 'This key has no role in "ledger"',
-      '"ledger" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update t --roles ...,ledger=<role>).',
-    ]);
+    expect([e.code, e.message, e.hint]).toEqual(["not_found", 'Collection "ledger" not found', "See the existing collections with collections list, or list_collections over MCP."]);
     await expect(getCollection(t, "ledger")).rejects.toMatchObject({ code: "not_found" });
     expect((await listCollections(t)).map((c) => c.name)).not.toContain("ledger");
-    await expect(createEntry(t, "ledger", { data: { title: "x" } })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(createEntry(t, "ledger", { data: { title: "x" } })).rejects.toMatchObject({ code: "not_found", message: 'Collection "ledger" not found' });
     const named = userCtx({ "*": "editor", ledger: "reader" }, "u_n", "n", undefined, { restricted: R });
-    expect([roleIn(named, "ledger"), named.user!.implicit]).toEqual(["reader", []]);
+    expect([roleIn(named, "ledger"), named.user!.hidden]).toEqual(["reader", []]);
     for (const who of ["manager", "admin"] as const) {
       const m = userCtx(who, `u_${who}`, who, undefined, { restricted: R });
-      expect([roleIn(m, "ledger"), m.user!.implicit], who).toEqual([who, []]);
+      expect([roleIn(m, "ledger"), m.user!.hidden], who).toEqual([who, []]);
     }
     // A table without "*" is not expanded, and a context without a user keeps its own role.
     expect(userCtx({ news: "editor" }, "u_a", "a", undefined, { restricted: R }).user!.roles).toEqual({ news: "editor" });

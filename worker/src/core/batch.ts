@@ -90,8 +90,8 @@ export function batchReads(db: D1Database, collection: string, items: unknown[])
 
 /** The checks of the batch itself, in the single writes' order: the caller, the collection, its kind. */
 export function batchCollection(ctx: Ctx, collection: string, reads: D1Result[]): Collection {
-  assertStaffIn(ctx, collection);
   const c = collectionFrom(reads[0]!);
+  assertStaffIn(ctx, collection, c);
   if (!c) throw collectionNotFound(collection);
   if (c.kind === "single") {
     throw new FemtoError("bad_request", `Collection "${c.name}" is a single collection, so batch cannot be used`, {

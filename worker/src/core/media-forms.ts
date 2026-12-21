@@ -2,12 +2,12 @@
 // size, type and accept list are checked before a byte is stored, and a submitter key (a form on a public page) may upload
 // a file for such a field when the field says how large a file may be (maxSize; submitterUpload, in media-upload.ts).
 import { assertStaffIn } from "./access";
-import { getCollectionRow } from "./collections";
+import { getCollectionRow, settleHidden } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { acceptMatches, cleanFile, PRIVATE_SHAPE } from "./media";
-import { privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
-import { roleIn } from "./role-table";
+import { NO_COLLECTION, privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
+import { missingToWrite, roleIn } from "./role-table";
 import type { FieldDef } from "./types";
 
 export interface UploadField { collection: string; public: boolean; field: FieldDef }
@@ -26,6 +26,7 @@ export async function resolveUploadField(ctx: Ctx, value: string): Promise<Uploa
     });
   }
   const [, collection, name] = m;
+  await settleHidden(ctx, collection);
   if (roleIn(ctx, collection) !== "submitter") assertStaffIn(ctx, collection);
   const row = await getCollectionRow(ctx, collection);
   const field = row.fields.find((f) => f.name === name);
@@ -97,6 +98,9 @@ export async function uploadCollection(ctx: Ctx, opts: { private?: string; field
     return field.collection;
   }
   if (named === undefined) return null;
+  await settleHidden(ctx, named);
+  // A hidden collection is missing here as an unknown name is, once the role check lets it through.
+  if (missingToWrite(ctx, named)) throw new FemtoError("bad_request", NO_COLLECTION(named), { hint: UPLOAD_HINT });
   assertStaffIn(ctx, named);
   const problem = await privateTargetProblem(ctx, named);
   if (problem !== null) {

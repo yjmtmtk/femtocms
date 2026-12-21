@@ -1,5 +1,5 @@
 import { assertStaffIn } from "./access";
-import { getCollectionRow } from "./collections";
+import { getCollectionRow, settleHidden } from "./collections";
 import { createCtx, getSetting, type Ctx } from "./context";
 import { FemtoError, invalid } from "./errors";
 import { getEntryRecord } from "./entries";
@@ -76,6 +76,7 @@ export async function hmacVerify(ctx: Ctx, text: string, sig: string): Promise<b
 export async function createPreviewUrl(
   ctx: Ctx, collection: string, idOrSlug: string, opts?: { ttlSeconds?: unknown },
 ): Promise<{ url: string; token: string; expiresAt: string; pageUrl: string | null }> {
+  await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const ttl = opts?.ttlSeconds;
   if (ttl !== undefined && !(Number.isInteger(ttl) && (ttl as number) >= 1 && (ttl as number) <= MAX_PREVIEW_TTL_SECONDS)) {

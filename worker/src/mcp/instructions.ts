@@ -5,7 +5,7 @@ import { isChildKey, isDelegate } from "../core/access";
 import type { Ctx } from "../core/context";
 import { KEY_STORAGE_LINE } from "../core/handover";
 import { capsOf, type PlanCaps } from "../core/plan";
-import { publicMediaRole } from "../core/role-table";
+import { publicMediaRole, shownRoles } from "../core/role-table";
 import { canManagePeople, canPublish, describeRoles, type RoleTable, type UserRole } from "../core/roles";
 import { getMe } from "../core/users";
 
@@ -168,8 +168,9 @@ const isMixed = (roles: RoleTable): boolean => Object.keys(roles).some((k) => k 
 
 function header(ctx: Ctx): string[] {
   const me = getMe(ctx);
-  // The effective table (expanded, met with the key's own), not the stored one getMe answers: the line says what the key reaches.
-  const roles = ctx.user!.roles;
+  // The effective table (expanded, met with the key's own), not the stored one getMe answers: the line says what the key
+  // reaches. Hidden names are left out (shownRoles).
+  const roles = shownRoles(ctx.user!);
   return [
     `You are connected as "${me.name}" (${me.role}) on "${ctx.siteName}".`,
     ...(isMixed(roles) ? [`Your roles: ${describeRoles(roles)}.`] : []),
@@ -182,7 +183,7 @@ const AS_ROLE: Partial<Record<UserRole, string>> = { manager: "a manager", edito
 /** The text of the `instructions` of the MCP server for this caller: one builder, the rights decide which lines are in it. */
 export function instructions(ctx: Ctx, rights: McpRights): string {
   const lines: string[] = [...header(ctx), ""];
-  const mixed = isMixed(ctx.user!.roles); // header() refused a context without a user
+  const mixed = isMixed(shownRoles(ctx.user!)); // header() refused a context without a user
   if (!rights.admin) {
     lines.push(
       `As ${AS_ROLE[rights.top]} you can:`,

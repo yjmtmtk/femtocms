@@ -164,20 +164,27 @@ export async function listCollections(ctx: Ctx): Promise<Collection[]> {
  * (its read did that). Without it, the memo, else one read.
  */
 export async function getCollection(ctx: Ctx, name: string, pre?: Collection | null): Promise<Collection> {
-  let c: Collection | null;
-  if (pre !== undefined) c = pre;
-  else {
-    const memo = memoOf(ctx);
-    const since = memo.byName;
-    if (since.has(name)) c = since.get(name)!;
-    else {
-      const row = await collectionStatement(ctx.db, name).first<CollectionRow>();
-      c = row ? toCollection(row) : null;
-      rememberCollection(ctx, name, c, since);
-    }
-  }
+  const c = pre !== undefined ? pre : await memoizedCollection(ctx, name);
   if (!c || (readRoleIn(ctx, name) === "public" && !c.public)) throw collectionNotFound(name);
   return c;
+}
+
+/** The live collection `name` (null: none), from the memo, else one read that the memo keeps. No visibility check. */
+async function memoizedCollection(ctx: Ctx, name: string): Promise<Collection | null> {
+  const since = memoMark(ctx);
+  if (since.has(name)) return since.get(name)!;
+  const row = await collectionStatement(ctx.db, name).first<CollectionRow>();
+  const c = row ? toCollection(row) : null;
+  rememberCollection(ctx, name, c, since);
+  return c;
+}
+
+/**
+ * Before a write's role check, where the collection is not read yet: a name hidden from the caller (CallerUser.hidden) is
+ * read into the memo, so the check knows whether it is public (readsAsUnknown). One read at most, for hidden names only.
+ */
+export async function settleHidden(ctx: Ctx, name: string): Promise<void> {
+  if (ctx.user?.hidden.includes(name)) await memoizedCollection(ctx, name);
 }
 
 /**

@@ -2,7 +2,7 @@ import { assertCanTrash, assertStaff, assertStaffIn, canChangeMediaOf, limitedMe
 import { ENTRY_TITLE_SQL, logSelect, mediaLabelSql } from "./activity";
 import { balanceAssertion, balanceRefusal, guardRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
-  collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
+  collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged, settleHidden,
 } from "./collections";
 import type { Ctx } from "./context";
 import { canRead, changedWhileSaving, readFacts } from "./entries";
@@ -10,7 +10,7 @@ import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
 import { entryTitle } from "./revisions";
-import { assertRoleIn, collectionsAtLeast, collectionsSql, roleIn } from "./role-table";
+import { assertRoleIn, collectionsAtLeast, collectionsSql, readsAsUnknown, roleIn } from "./role-table";
 import { isStaff } from "./roles";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
@@ -52,6 +52,7 @@ const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "See what is in the trash with trash list, or list_trash over MCP." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
+  await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
@@ -212,8 +213,11 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   if (found?.entry) {
     const e = found.entry;
     // An entry where the caller has no role is refused whether or not it is in the trash; one a staff caller cannot read
-    // (a contributor and another's draft) is not found, in the trash or not.
-    assertRoleIn(ctx, e.cname);
+    // (a contributor and another's draft) is not found, in the trash or not. An entry of a collection hidden from the caller
+    // is an unknown id.
+    const known = { public: e.cpublic === 1 };
+    if (readsAsUnknown(ctx, e.cname, known)) throw notInTrash(id);
+    assertRoleIn(ctx, e.cname, known);
     if (isStaff(roleIn(ctx, e.cname)) && !canRead(ctx, { name: e.cname, public: e.cpublic === 1 }, readFacts(e))) {
       throw entryNotFound(e.cname, id);
     }

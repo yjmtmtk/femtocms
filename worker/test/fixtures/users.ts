@@ -31,8 +31,8 @@ export function userCtx(
   const storedRoles = tableOf(who, collections);
   const restricted = opts?.restricted ?? [];
   const keyRoles = opts?.keyRoles ?? null;
-  const { roles, implicit } = effectiveTable(storedRoles, keyRoles, restricted);
-  return createCtx(env, ORIGIN, topRole(roles), { id, name, roles, storedRoles, keyRoles, implicit, restricted, canInvite: opts?.canInvite });
+  const { roles, hidden } = effectiveTable(storedRoles, keyRoles, restricted);
+  return createCtx(env, ORIGIN, topRole(roles), { id, name, roles, storedRoles, keyRoles, hidden, restricted, canInvite: opts?.canInvite });
 }
 
 /** Inserts an active user (id `u_<name>` unless given) and returns a new key of it. */

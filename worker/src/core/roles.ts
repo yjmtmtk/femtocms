@@ -133,11 +133,11 @@ export function topRole(table: RoleTable): UserRole {
   return top;
 }
 
-/** A table with `visitor` added for every restricted collection it does not name, when its `"*"` is reader, contributor or editor. `implicit` is the names added, sorted. Any other table comes back unchanged. */
-export function expandTable(table: RoleTable, restricted: readonly string[]): { table: RoleTable; implicit: string[] } {
-  if (!isWorkRole(own(table, "*"))) return { table: canonical(table), implicit: [] };
-  const implicit = restricted.filter((n) => own(table, n) === undefined).sort();
-  return { table: canonical({ ...table, ...Object.fromEntries(implicit.map((n) => [n, "visitor" as const])) }), implicit };
+/** A table with `visitor` added for every restricted collection it does not name, when its `"*"` is reader, contributor or editor. Any other table comes back unchanged. */
+export function expandTable(table: RoleTable, restricted: readonly string[]): RoleTable {
+  if (!isWorkRole(own(table, "*"))) return canonical(table);
+  const added = restricted.filter((n) => own(table, n) === undefined);
+  return canonical({ ...table, ...Object.fromEntries(added.map((n) => [n, "visitor" as const])) });
 }
 
 /** The table that gives, at every key, the lower of the two tables' roles (public, visitor and submitter are all none), in the stored shape. */
@@ -161,14 +161,18 @@ export function meetTables(a: RoleTable, b: RoleTable): RoleTable {
   return canonical(out);
 }
 
-/** The table every access check reads: the user's table, meet the calling key's table (null: none), each expanded over the restricted collections. `implicit` lists the restricted names the user's `"*"` no longer reaches that the result leaves closed. */
+/**
+ * The table every access check reads: the user's table, meet the calling key's table (null: none), each expanded over the
+ * restricted collections. `hidden` (sorted) are the restricted collections the result gives no role that neither table
+ * names: they stay hidden from the caller, who answers for them as for an unknown name.
+ */
 export function effectiveTable(
   user: RoleTable, key: RoleTable | null, restricted: readonly string[],
-): { roles: RoleTable; implicit: string[] } {
+): { roles: RoleTable; hidden: string[] } {
   const u = expandTable(user, restricted);
-  if (key === null) return { roles: u.table, implicit: u.implicit };
-  const roles = meetTables(u.table, expandTable(key, restricted).table);
-  return { roles, implicit: u.implicit.filter((n) => roleOf(roles, n) === "public") };
+  const roles = key === null ? u : meetTables(u, expandTable(key, restricted));
+  const named = (n: string) => own(user, n) !== undefined || (key !== null && own(key, n) !== undefined);
+  return { roles, hidden: restricted.filter((n) => roleOf(roles, n) === "public" && !named(n)).sort() };
 }
 
 const KEY_TABLE_ROLES: readonly TableRole[] = ["reader", "contributor", "editor", "visitor"];

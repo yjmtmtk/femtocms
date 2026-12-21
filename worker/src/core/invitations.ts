@@ -8,6 +8,7 @@ import { assertKeyPlace, whereOf } from "./key-auth";
 import { KEY_PREFIX_LENGTH, checkedExpiry, cliArg, generateKey, hashKey } from "./key-format";
 import { assertInvitable, checkedKeyLabel, createKey, keyChanged, readKeyInfo, whereForNewKey, type KeyInfo } from "./keys";
 import { parseLimits } from "./limits";
+import { shownRoles } from "./role-table";
 import { checkedRoles, describeRoles, mcpRefusal, rolesJson, topRole, type RoleTable } from "./roles";
 import { addUser, assertGrantable, assertInReach, assertReinvitable, checkedName, findUser, type UserInfo } from "./users";
 
@@ -59,7 +60,7 @@ export async function inviteUser(
   const name = existing ? existing.name : checkedName(ref);
   // No default is safe for a delegate: the refusal names their own table.
   if (requested === undefined && !existing && isDelegate(ctx)) {
-    throw invalid([{ path: "roles", message: `roles is required: give the new user's roles, within yours (${describeRoles(ctx.user!.roles)})` }]);
+    throw invalid([{ path: "roles", message: `roles is required: give the new user's roles, within yours (${describeRoles(shownRoles(ctx.user!))})` }]);
   }
   const roles: RoleTable = requested ?? existing?.roles ?? { "*": "editor" };
   // A removed user restored with their stored table: checked like a given one.

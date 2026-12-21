@@ -1,14 +1,17 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createCtx, type Ctx } from "../src/core/context";
+import { inviteUser } from "../src/core/invitations";
 import { uploadMedia } from "../src/core/media";
 import { pruneMedia } from "../src/core/media-usage";
 import { restrictedNames } from "../src/core/role-table";
 import { rolesJson, type RoleTable } from "../src/core/roles";
 import { listTrash, restoreFromTrash, trashCollection } from "../src/core/trash";
+import { UPLOAD_HINT } from "../src/core/media-access";
 import { instructions, mcpRights } from "../src/mcp/instructions";
 import { fixtures } from "./fixtures/images";
 import { OWNER_KEY as K, api, json, withOwner } from "./fixtures/http";
+import { call, connect, errorOf } from "./fixtures/mcp";
 import { ORIGIN, userCtx, userKey } from "./fixtures/users";
 
 // 0.37.0: a restricted collection is closed to "*": only a table that names it, a manager and an admin reach it. The caller's
@@ -39,6 +42,7 @@ beforeEach(async () => {
 
 const names = async (key: string) => (await json(await api("GET", "/api/collections", { key }))).items.map((c: { name: string }) => c.name);
 const NOT_FOUND = { code: "not_found", message: 'Collection "hr-files" not found' };
+const NOT_FOUND_HINT = "See the existing collections with collections list, or list_collections over MCP.";
 
 /** A child key of `root` made over the HTTP API, then given its own table with SQL (Task 10 adds the creation surface). */
 async function childWithTable(root: string, roles: RoleTable): Promise<string> {
@@ -84,23 +88,97 @@ describe("restricted collections", () => {
     }
   });
 
-  it('a "*" editor\'s write in a restricted collection is refused with the restricted hint', async () => {
+  it('a "*" editor\'s write in a hidden collection answers as for an unknown name, on every route', async () => {
     const ed = await userKey({ "*": "editor" }, "ed");
-    const res = await api("POST", "/api/hr-files", { key: ed, body: { data: { title: "x" } } });
+    const media = (await created("POST", "/api/media?new=1", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "p.png" })).id;
+    const writes: [string, (c: string) => string, unknown?][] = [
+      ["POST", (c) => `/api/${c}`, { data: { title: "x" } }],
+      ["PUT", (c) => `/api/${c}`, { data: { title: "x" } }],
+      ["PATCH", (c) => `/api/${c}/${hrId}`, { data: { title: "x" } }],
+      ["DELETE", (c) => `/api/${c}/${hrId}`],
+      ["POST", (c) => `/api/${c}/${hrId}/publish`],
+      ["POST", (c) => `/api/${c}/${hrId}/unpublish`],
+      ["POST", (c) => `/api/${c}/${hrId}/review`],
+      ["POST", (c) => `/api/${c}/batch`, { items: [{ data: { title: "x" } }] }],
+      ["POST", (c) => `/api/${c}/${hrId}/preview`, {}],
+      ["POST", (c) => `/api/${c}/${hrId}/revisions/r_x/restore`],
+      ["GET", (c) => `/api/${c}/${hrId}/revisions`],
+      ["GET", (c) => `/api/${c}/${hrId}`],
+      ["GET", (c) => `/api/${c}?stats=amount`],
+    ];
+    for (const [method, path, body] of writes) {
+      const hidden = await api(method, path("hr-files"), { key: ed, body });
+      const unknown = await api(method, path("nope"), { key: ed, body });
+      expect(hidden.status, `${method} ${path("hr-files")}`).toBe(404);
+      expect((await json(hidden)).error, `${method} ${path("hr-files")}`).toEqual({ ...NOT_FOUND, hint: NOT_FOUND_HINT });
+      expect(unknown.status).toBe(404);
+      expect((await json(unknown)).error, `${method} ${path("nope")}`).toEqual({ ...NOT_FOUND, message: 'Collection "nope" not found', hint: NOT_FOUND_HINT });
+    }
+    // Files: an upload and a copy into its private files answer as for a missing collection.
+    for (const c of ["hr-files", "nope"]) {
+      const missing = { code: "bad_request", message: `There is no collection "${c}"`, hint: UPLOAD_HINT };
+      const up = await api("POST", `/api/media?new=1&private=${c}`, { key: ed, body: { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "h.png" } });
+      expect(up.status, c).toBe(400);
+      expect((await json(up)).error, c).toEqual(missing);
+      const copy = await api("POST", `/api/media/${media}/copy`, { key: ed, body: { private: c } });
+      expect(copy.status, c).toBe(400);
+      expect((await json(copy)).error, c).toEqual(missing);
+    }
+    // MCP: the same answer.
+    const client = await connect(ed);
+    for (const c of ["hr-files", "nope"]) {
+      expect(errorOf(await call(client, "create_entry", { collection: c, data: { title: "x" } })), c)
+        .toMatchObject({ code: "not_found", message: `Collection "${c}" not found`, hint: NOT_FOUND_HINT });
+    }
+    // Trash: a restore by the id of one of its entries is an unknown id.
+    expect((await api("DELETE", `/api/hr-files/${hrId}`, { key: K })).status).toBe(204);
+    for (const id of [hrId, "e_nope"]) {
+      const res = await api("POST", `/api/trash/${id}/restore`, { key: ed });
+      expect(res.status, id).toBe(404);
+      expect((await json(res)).error.message, id).toBe(`"${id}" not found in the trash`);
+    }
+    // A manager and the admin still write there.
+    const manager = await userKey({ "*": "manager" }, "mia");
+    for (const key of [manager, K]) expect((await api("POST", "/api/hr-files", { key, body: { data: { title: "y" } } })).status).toBe(201);
+  });
+
+  it('a hidden name is refused as an unknown one by a reader\'s "*" and by a table without "*"', async () => {
+    const reader = await userKey({ "*": "reader" }, "rea");
+    const news = await userKey({ news: "editor" }, "nws");
+    const staff = { code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role", hint: READER_MCP.hint };
+    for (const c of ["hr-files", "nope"]) {
+      let res = await api("POST", `/api/${c}`, { key: reader, body: { data: { title: "x" } } });
+      expect(res.status, c).toBe(403);
+      expect((await json(res)).error, c).toEqual(staff);
+      res = await api("POST", `/api/${c}`, { key: news, body: { data: { title: "x" } } });
+      expect(res.status, c).toBe(403);
+      expect((await json(res)).error, c).toEqual({
+        code: "forbidden", message: `This key has no role in "${c}"`, hint: `Your roles: editor in news. Ask a manager or admin to give you a role in "${c}".`,
+      });
+    }
+  });
+
+  it('"Your roles" lines leave hidden names out; a name the table writes, visitor included, is described and refused as written', async () => {
+    const vis = await userKey({ "*": "editor", memo: "visitor" }, "vis");
+    expect((await json(await api("POST", "/api/memo", { key: vis, body: { data: { title: "x" } } }))).error.hint)
+      .toBe('Your roles: editor in every other collection; none in memo. Ask a manager or admin to give you a role in "memo".');
+    const named = await userKey({ "*": "editor", "hr-files": "visitor" }, "nam");
+    const res = await api("POST", "/api/hr-files", { key: named, body: { data: { title: "x" } } });
     expect(res.status).toBe(403);
     expect((await json(res)).error).toEqual({
       code: "forbidden", message: 'This key has no role in "hr-files"',
-      hint: '"hr-files" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update ed --roles ...,hr-files=<role>).',
+      hint: 'Your roles: editor in every other collection; none in hr-files. Ask a manager or admin to give you a role in "hr-files".',
     });
-    // A collection the user's table takes out with visitor keeps the usual hint.
-    const vis = await userKey({ "*": "editor", memo: "visitor" }, "vis");
-    expect((await json(await api("POST", "/api/memo", { key: vis, body: { data: { title: "x" } } }))).error.hint)
-      .toBe('Your roles: editor in every other collection; none in hr-files and memo. Ask a manager or admin to give you a role in "memo".');
+    // An invitation without roles names the delegate's roles, hidden ones left out.
+    const del = userCtx({ "*": "editor" }, "u_del", "del", undefined, { canInvite: true, restricted: ["hr-files"] });
+    await expect(inviteUser(del, { user: "z" })).rejects.toMatchObject({
+      issues: [{ path: "roles", message: "roles is required: give the new user's roles, within yours (editor)" }],
+    });
   });
 
   it("a restricted public collection reads as public to everyone and is written only by named users", async () => {
     await created("POST", "/api/collections", { name: "site", restricted: true, fields: [title] });
-    await created("POST", "/api/site", { data: { title: "live" }, status: "published" });
+    const liveId = (await created("POST", "/api/site", { data: { title: "live" }, status: "published" })).id;
     await created("POST", "/api/site", { data: { title: "draft" } });
     const reader = await userKey({ "*": "reader" }, "rea");
     const ed = await userKey({ "*": "editor" }, "ed");
@@ -110,7 +188,19 @@ describe("restricted collections", () => {
       expect(items, String(key)).toEqual(["live"]);
     }
     expect(await names(reader)).not.toContain("site"); // a user lists the collections it reads as a reader or above
-    expect((await api("POST", "/api/site", { key: ed, body: { data: { title: "x" } } })).status).toBe(403);
+    // Its existence is public: a write is the usual refusal, its hint leaving the hidden names out.
+    const noRole = {
+      code: "forbidden", message: 'This key has no role in "site"', hint: 'Your roles: editor. Ask a manager or admin to give you a role in "site".',
+    };
+    for (const [method, path, body] of [
+      ["POST", "/api/site", { data: { title: "x" } }], ["PATCH", `/api/site/${liveId}`, { data: { title: "x" } }],
+      ["POST", "/api/site/batch", { items: [{ data: { title: "x" } }] }],
+    ] as const) {
+      const res = await api(method, path, { key: ed, body });
+      expect(res.status, path).toBe(403);
+      expect((await json(res)).error, path).toEqual(noRole);
+    }
+    expect(errorOf(await call(await connect(ed), "create_entry", { collection: "site", data: { title: "x" } }))).toMatchObject(noRole);
     expect((await api("POST", "/api/site", { key: siteEd, body: { data: { title: "x" } } })).status).toBe(201);
     expect((await json(await api("GET", "/api/site?status=all", { key: siteEd }))).items).toHaveLength(3);
   });
@@ -163,7 +253,10 @@ describe("restricted collections", () => {
     expect(mcpRights(narrowed)).toMatchObject({ top: "contributor", publish: false, anyMedia: false });
     expect(JSON.stringify(mcpRights(narrowed))).not.toBe(JSON.stringify(mcpRights(plain)));
     expect(instructions(plain, mcpRights(plain))).not.toContain("Your roles:");
-    expect(instructions(closed, mcpRights(closed))).toContain("Your roles: editor in every other collection; none in hr-files.");
+    expect(instructions(closed, mcpRights(closed))).not.toContain("Your roles:");
+    expect(instructions(closed, mcpRights(closed))).not.toContain("hr-files");
+    const vis = userCtx({ "*": "editor", memo: "visitor" }, "u_v", "v", undefined, { restricted: ["hr-files"] });
+    expect(instructions(vis, mcpRights(vis))).toContain("Your roles: editor in every other collection; none in memo.");
   });
 });
 
@@ -220,18 +313,23 @@ describe("child keys with their own table", () => {
     });
   });
 
-  it("a write the key's own table refuses, though the user's table reaches it, says so; the restriction still says its own", async () => {
+  it("a write the key's own table refuses, though the user's table reaches it, says so; a hidden name as an unknown one", async () => {
     const ed = await userKey({ "*": "editor" }, "ed");
     const child = await childWithTable(ed, { news: "editor" });
     expect((await api("POST", "/api/news", { key: child, body: { data: { title: "x" } } })).status).toBe(201);
     let res = await api("POST", "/api/memo", { key: child, body: { data: { title: "x" } } });
     expect(res.status).toBe(403);
     expect((await json(res)).error).toEqual({ code: "forbidden", message: 'This key has no role in "memo"', hint: keyHint("editor in news", "memo") });
-    // The user's own "*" does not reach hr-files either: the restriction is the cause, not the key.
-    res = await api("POST", "/api/hr-files", { key: child, body: { data: { title: "x" } } });
-    expect((await json(res)).error.hint).toBe(
-      '"hr-files" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update ed --roles ...,hr-files=<role>).',
-    );
+    // hr-files is hidden from this key: it answers as an unknown name does.
+    for (const c of ["hr-files", "nope"]) {
+      res = await api("POST", `/api/${c}`, { key: child, body: { data: { title: "x" } } });
+      expect((await json(res)).error, c).toEqual({ code: "forbidden", message: `This key has no role in "${c}"`, hint: keyHint("editor in news", c) });
+    }
+    // A user whose own table names it, with a key whose table does not: the key is the cause.
+    const hr = await userKey({ "*": "editor", "hr-files": "editor" }, "hr");
+    const hrChild = await childWithTable(hr, { news: "editor" });
+    res = await api("POST", "/api/hr-files", { key: hrChild, body: { data: { title: "x" } } });
+    expect((await json(res)).error).toEqual({ code: "forbidden", message: 'This key has no role in "hr-files"', hint: keyHint("editor in news", "hr-files") });
   });
 
   it("a delegate's child key with a table cannot invite; the root key still invites under the stored-table guard", async () => {

@@ -4,12 +4,12 @@
 // role in every collection. Every read-visibility check asks readRoleIn, every write asks assertRoleIn before its role check,
 // and every SQL filter by collection comes from collectionsAtLeast. A user's table here is the effective one (0.37.0): expanded
 // at authentication so a "*" of reader, contributor or editor reaches no restricted collection the table does not name, and met
-// with the calling key's own table.
-import type { Ctx } from "./context";
-import { FemtoError } from "./errors";
-import { cliArg } from "./key-format";
+// with the calling key's own table. A restricted collection that neither table names stays hidden from the caller: its name
+// answers as an unknown one, and no "Your roles" line names it.
+import type { CallerUser, Ctx } from "./context";
+import { collectionNotFound, FemtoError } from "./errors";
 import type { Viewer } from "./query";
-import { canPublish, describeRoles, expandTable, publicMediaRoleOf, roleOf, roleRank, type Role } from "./roles";
+import { canPublish, describeRoles, expandTable, isStaff, publicMediaRoleOf, roleOf, roleRank, type Role, type RoleTable } from "./roles";
 
 /** The caller's role in `collection`: its table's entry, else `"*"`; "public" for no entry or `visitor`. Without a user, `ctx.role`. */
 export function roleIn(ctx: Ctx, collection: string): Role {
@@ -33,21 +33,49 @@ export function viewerIn(ctx: Ctx, collection: string): Viewer {
   return { role: readRoleIn(ctx, collection), userId: ctx.user?.id ?? null };
 }
 
+/** The caller's effective table without its hidden names: what a "Your roles" line describes. */
+export function shownRoles(user: CallerUser): RoleTable {
+  return Object.fromEntries(Object.entries(user.roles).filter(([k]) => !user.hidden.includes(k)));
+}
+
+/**
+ * Whether `collection` answers the caller as an unknown name: it is hidden from the caller (CallerUser.hidden) and not public
+ * (a public collection's existence is public). `known` is the collection as the caller's site read it (null: none live);
+ * without it the request's memo answers (settleHidden reads the collection into it), and a hidden name the memo does not
+ * hold reads as unknown.
+ */
+export function readsAsUnknown(ctx: Ctx, collection: string, known?: { public: boolean } | null): boolean {
+  if (!ctx.user?.hidden.includes(collection)) return false;
+  const c = known !== undefined ? known : ctx.memo?.byName.get(collection);
+  return c?.public !== true;
+}
+
+/** Whether a write naming `collection` finds no collection: it reads as unknown, and the caller's "*" lets an unknown name past the staff check (contributor or editor). */
+export function missingToWrite(ctx: Ctx, collection: string, known?: { public: boolean } | null): boolean {
+  return readsAsUnknown(ctx, collection, known) && isStaff(roleOf(ctx.user!.roles, "*"));
+}
+
 /**
  * A user's write where the table gives no role is `forbidden`, before anything is said about the collection (the name as sent).
  * The hint names the cause: the key's own table when the user's own (expanded) table reaches the collection; else the
- * restriction when only it keeps the user's "*" out; else the caller's roles.
+ * caller's roles (shownRoles). A name that reads as unknown (readsAsUnknown) is judged as an unknown name is, by the role of
+ * "*": a contributor or editor finds no collection (`not_found`), a reader passes on to the staff check that refuses it, and
+ * a table without "*" is refused here. Returns the role the write is judged by.
  */
-export function assertRoleIn(ctx: Ctx, collection: string): void {
-  if (!ctx.user || roleIn(ctx, collection) !== "public") return;
+export function assertRoleIn(ctx: Ctx, collection: string, known?: { public: boolean } | null): Role {
+  if (!ctx.user) return ctx.role;
   const u = ctx.user, c = collection;
-  const keyCaused = u.keyRoles !== null && roleOf(expandTable(u.storedRoles, u.restricted).table, c) !== "public";
+  const unknown = readsAsUnknown(ctx, c, known);
+  const role = unknown ? roleOf(u.roles, "*") : roleIn(ctx, c);
+  if (role !== "public") {
+    if (unknown && isStaff(role)) throw collectionNotFound(c);
+    return role;
+  }
+  const keyCaused = u.keyRoles !== null && roleOf(expandTable(u.storedRoles, u.restricted), unknown ? "*" : c) !== "public";
   throw new FemtoError("forbidden", `This key has no role in "${c}"`, {
     hint: keyCaused
       ? `This key's own table (${describeRoles(u.keyRoles!)}) gives no role in "${c}", though your roles do: use another key, or make a child key whose roles name "${c}".`
-      : u.implicit.includes(c)
-        ? `"${c}" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update ${cliArg(u.name)} --roles ...,${c}=<role>).`
-        : `Your roles: ${describeRoles(u.roles)}. Ask a manager or admin to give you a role in "${c}".`,
+      : `Your roles: ${describeRoles(shownRoles(u))}. Ask a manager or admin to give you a role in "${c}".`,
   });
 }
 

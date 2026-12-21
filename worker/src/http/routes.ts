@@ -4,7 +4,7 @@ import {
 } from "../core/access";
 import { activityParams, listActivity } from "../core/activity";
 import {
-  createCollection, getCollection, listCollections, updateCollection,
+  createCollection, getCollection, listCollections, settleHidden, updateCollection,
 } from "../core/collections";
 import type { Ctx } from "../core/context";
 import { assertKnownKeys, assertOptionalBoolean, FemtoError, invalid } from "../core/errors";
@@ -665,6 +665,7 @@ api.post("/:c/:id/revisions/:rid/restore", async (c) => {
 api.post("/:c/:id/preview", async (c) => {
   const ctx = await ctxOf(c);
   // Before the body, in the core's order (createPreviewUrl): a role in the collection, then a staff one.
+  await settleHidden(ctx, c.req.param("c"));
   assertStaffIn(ctx, c.req.param("c"));
   const body = await optionalJson(c);
   assertKnownKeys(body, ["ttlSeconds"]);

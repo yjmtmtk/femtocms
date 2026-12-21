@@ -161,7 +161,7 @@ export function assertGrantable(ctx: Ctx, table: RoleTable): void {
         hint: "Ask a manager or admin for anything else.",
       });
     }
-    const wider = widerKeys(expandTable(table, ctx.user!.restricted).table, ctx.user!.roles);
+    const wider = widerKeys(expandTable(table, ctx.user!.restricted), ctx.user!.roles);
     if (wider.length === 0) return;
     const where = wider.map((w) => `${w.key} (${shownRole(w.invitee)}; you are ${shownRole(w.delegate)})`).join(", ");
     throw new FemtoError("forbidden", "A user you invite gets no more than you have", {
@@ -186,7 +186,7 @@ export function assertGrantable(ctx: Ctx, table: RoleTable): void {
  * invitation would hand out more than the delegate has (both tables expanded, as assertGrantable compares). No-op for anyone else.
  */
 export function assertReinvitable(ctx: Ctx, user: { name: string; roles: RoleTable }): void {
-  if (!isDelegate(ctx) || widerKeys(expandTable(user.roles, ctx.user!.restricted).table, ctx.user!.roles).length === 0) return;
+  if (!isDelegate(ctx) || widerKeys(expandTable(user.roles, ctx.user!.restricted), ctx.user!.roles).length === 0) return;
   throw new FemtoError("forbidden", `"${user.name}" now has more than you have, so you cannot invite them again`, {
     hint: "Narrow their roles first (users update), or ask a manager or admin.",
   });
@@ -424,8 +424,8 @@ export async function updateUser(
       .prepare("SELECT name, roles FROM users WHERE invited_by = ? AND removed_at IS NULL").bind(user.id).all<{ name: string; roles: string }>();
     if (results.length > 0) {
       const r = await restrictedNames(ctx);
-      const bound = expandTable(next.roles, r).table;
-      widerInvitees = results.filter((i) => widerKeys(expandTable(JSON.parse(i.roles) as RoleTable, r).table, bound).length > 0)
+      const bound = expandTable(next.roles, r);
+      widerInvitees = results.filter((i) => widerKeys(expandTable(JSON.parse(i.roles) as RoleTable, r), bound).length > 0)
         .map((i) => i.name).sort();
     }
     if (widerInvitees.length) detail.widerInvitees = widerInvitees;

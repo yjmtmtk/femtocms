@@ -7,7 +7,7 @@ import { z } from "zod";
 import { listActivity } from "../core/activity";
 import { readBalance } from "../core/balance";
 import { MAX_STATS_FIELDS, readStats } from "../core/stats";
-import { createCollection, getCollection, listCollections, updateCollection } from "../core/collections";
+import { createCollection, getCollection, listCollections, settleHidden, updateCollection } from "../core/collections";
 import { assertStaff } from "../core/access";
 import type { Ctx } from "../core/context";
 import {
@@ -390,6 +390,7 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     const input = sent as EntryInput & { data: Record<string, unknown> };
     // Counted first (registerWrite), as on every write channel (a write the limits let through counts even when refused);
     // where the table gives no role it is then refused before the collection is read (a private one would read as not_found).
+    await settleHidden(ctx, name);
     assertRoleIn(ctx, name);
     // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
     const collection = await getCollection(ctx, name);

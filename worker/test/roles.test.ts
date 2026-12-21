@@ -100,12 +100,12 @@ it("describeRoles names the table in prose", () => {
 describe("0.37.0 table helpers", () => {
   it('expandTable adds visitor entries only for a "*" of reader, contributor or editor', () => {
     for (const star of ["reader", "contributor", "editor"] as const) {
-      expect(expandTable({ "*": star, news: "editor" }, ["hr", "news"])).toEqual({ table: { "*": star, hr: "visitor", news: "editor" }, implicit: ["hr"] });
+      expect(expandTable({ "*": star, news: "editor" }, ["hr", "news"])).toEqual({ "*": star, hr: "visitor", news: "editor" });
     }
     for (const t of [{ "*": "manager" }, { "*": "admin" }, { form: "submitter" }, { news: "editor" }] as RoleTable[]) {
-      expect(expandTable(t, ["hr", "news", "form"])).toEqual({ table: t, implicit: [] });
+      expect(expandTable(t, ["hr", "news", "form"])).toEqual(t);
     }
-    expect(expandTable({ "*": "reader", hr: "reader" }, ["hr"])).toEqual({ table: { "*": "reader", hr: "reader" }, implicit: [] });
+    expect(expandTable({ "*": "reader", hr: "reader" }, ["hr"])).toEqual({ "*": "reader", hr: "reader" });
   });
   it("meetTables takes the lower role per key and writes the stored shape", () => {
     expect(meetTables({ "*": "manager" }, { "*": "editor" })).toEqual({ "*": "editor" });
@@ -119,10 +119,18 @@ describe("0.37.0 table helpers", () => {
       expect(meetTables({ "*": a }, { "*": b })).toEqual({ "*": lower });
     }
   });
-  it("effectiveTable expands both tables before the meet and keeps implicit names still closed", () => {
-    expect(effectiveTable({ "*": "editor" }, { "*": "reader", hr: "reader" }, ["hr"])).toEqual({ roles: { "*": "reader", hr: "visitor" }, implicit: ["hr"] });
-    expect(effectiveTable({ "*": "editor" }, null, ["hr"])).toEqual({ roles: { "*": "editor", hr: "visitor" }, implicit: ["hr"] });
-    expect(effectiveTable({ "*": "reader", hr: "editor" }, { "*": "reader" }, ["hr"])).toEqual({ roles: { "*": "reader", hr: "visitor" }, implicit: [] });
+  it("effectiveTable expands both tables before the meet; hidden are the closed restricted names neither table names", () => {
+    expect(effectiveTable({ "*": "editor" }, null, ["hr", "pay"])).toEqual({ roles: { "*": "editor", hr: "visitor", pay: "visitor" }, hidden: ["hr", "pay"] });
+    // A name either table writes is known to the caller, even as visitor: never hidden.
+    expect(effectiveTable({ "*": "editor" }, { "*": "reader", hr: "reader" }, ["hr"])).toEqual({ roles: { "*": "reader", hr: "visitor" }, hidden: [] });
+    expect(effectiveTable({ "*": "reader", hr: "editor" }, { "*": "reader" }, ["hr"])).toEqual({ roles: { "*": "reader", hr: "visitor" }, hidden: [] });
+    expect(effectiveTable({ "*": "editor", hr: "visitor" }, null, ["hr"])).toEqual({ roles: { "*": "editor", hr: "visitor" }, hidden: [] });
+    // A table without "*" reaches no unnamed collection: a restricted one is hidden all the same.
+    expect(effectiveTable({ news: "editor" }, null, ["hr"])).toEqual({ roles: { news: "editor" }, hidden: ["hr"] });
+    expect(effectiveTable({ "*": "editor" }, { news: "editor" }, ["hr"])).toEqual({ roles: { news: "editor" }, hidden: ["hr"] });
+    for (const site of ["manager", "admin"] as const) {
+      expect(effectiveTable({ "*": site }, null, ["hr"])).toEqual({ roles: { "*": site }, hidden: [] });
+    }
   });
   it("checkedKeyRoles accepts reader, contributor, editor and visitor only", () => {
     expect(checkedKeyRoles({ "*": "reader", payroll: "visitor" })).toEqual({ "*": "reader", payroll: "visitor" });

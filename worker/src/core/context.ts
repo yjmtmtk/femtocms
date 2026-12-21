@@ -23,8 +23,11 @@ export interface CallerUser {
   storedRoles: RoleTable;
   /** The calling key's own table (a child key with a table of its own), else null. */
   keyRoles: RoleTable | null;
-  /** The restricted collections the user's "*" no longer reaches (the refusal hint names them). */
-  implicit: readonly string[];
+  /**
+   * The restricted collections hidden from the caller: the effective table gives no role there and neither the user's table
+   * nor the key's own names them (effectiveTable). They answer as unknown names, and no "Your roles" line names them.
+   */
+  hidden: readonly string[];
   /** Every live restricted collection, as the authentication statement read them. */
   restricted: readonly string[];
   /** Whether the caller may invite people (a delegate): the user's, but false on a key with its own table. */
@@ -67,7 +70,7 @@ export interface Ctx {
 }
 
 /**
- * A context. `user.roles` defaults to `{ "*": role }`, `storedRoles` to `roles`, `keyRoles` to null, `implicit` and
+ * A context. `user.roles` defaults to `{ "*": role }`, `storedRoles` to `roles`, `keyRoles` to null, `hidden` and
  * `restricted` to none and `canInvite` to false: only internal and test contexts leave them out (a key caller passes the
  * effective table, whose topRole is `role`, and the rest as authentication read it). A key with its own table never invites.
  */
@@ -75,7 +78,7 @@ export function createCtx(
   env: Env, origin: string, role: Role,
   user?: {
     id: string; name: string; roles?: RoleTable; storedRoles?: RoleTable; keyRoles?: RoleTable | null;
-    implicit?: readonly string[]; restricted?: readonly string[]; canInvite?: boolean;
+    hidden?: readonly string[]; restricted?: readonly string[]; canInvite?: boolean;
   },
   key?: CallerKey,
 ): Ctx {
@@ -98,7 +101,7 @@ function callerUser(role: UserRole, user: NonNullable<Parameters<typeof createCt
   const keyRoles = user.keyRoles ?? null;
   return {
     id: user.id, name: user.name, role, roles, storedRoles: user.storedRoles ?? roles, keyRoles,
-    implicit: user.implicit ?? [], restricted: user.restricted ?? [], canInvite: (user.canInvite ?? false) && keyRoles === null,
+    hidden: user.hidden ?? [], restricted: user.restricted ?? [], canInvite: (user.canInvite ?? false) && keyRoles === null,
   };
 }
 

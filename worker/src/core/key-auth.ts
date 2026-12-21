@@ -115,7 +115,7 @@ export function callerFromKeyRow(row: unknown, now: Date): Caller | null {
 }
 
 /** The tables of a row of `keyStatement`: the user's stored table, the key's own, the restricted names and the effective table. */
-function rowTables(r: ActiveKeyRow): Pick<CallerUser, "roles" | "storedRoles" | "keyRoles" | "implicit" | "restricted"> {
+function rowTables(r: ActiveKeyRow): Pick<CallerUser, "roles" | "storedRoles" | "keyRoles" | "hidden" | "restricted"> {
   const storedRoles = JSON.parse(r.roles) as RoleTable;
   const keyRoles = r.key_roles === null ? null : (JSON.parse(r.key_roles) as RoleTable);
   const restricted = (JSON.parse(r.restricted) as string[]).sort();

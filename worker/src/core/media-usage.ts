@@ -5,7 +5,7 @@ import { FemtoError } from "./errors";
 import { MEDIA_ID_IN_TEXT, mediaOpenSql } from "./media-access";
 import { noRecord } from "./message";
 import { canPublish } from "./roles";
-import { collectionsAtLeast, seesDraftsOf } from "./role-table";
+import { collectionsAtLeast, readsDraftOf, seesDraftsOf } from "./role-table";
 import { cleanExpiredUploads, FORM_UPLOAD_SQL, mediaTrashLogged, PRUNE_MIN_AGE_MS, sweepOrphanUploads } from "./media-delete";
 import type { Status } from "./types";
 
@@ -59,10 +59,19 @@ export function nextPageSize(largest: number, size: number): number {
   return Math.max(PAGE_MIN, Math.min(PAGE_MAX, 2 * size, Math.floor(PAGE_CHARS / largest)));
 }
 
-interface ScannedEntry { status: Status; deletedAt: string | null; data: string; collection?: string | null; createdBy?: string | null }
+interface ScannedEntry {
+  status: Status; deletedAt: string | null; data: string; collection?: string | null; createdBy?: string | null;
+  publishedAt?: string | null; unpublishAt?: string | null;
+}
 
-/** What `counts` judges a scanned row by: its entry's collection (null when gone), status and creator. */
-interface Counted { collection: string | null; status: Status | null; createdBy: string | null }
+/**
+ * What `counts` judges a scanned row by: its entry's collection (null when gone), status, creator, times and whether the
+ * entry is in the trash; `revision` for a revision (judged by its entry).
+ */
+interface Counted {
+  collection: string | null; status: Status | null; createdBy: string | null; publishedAt: string | null;
+  unpublishAt: string | null; trashed: boolean; revision: boolean;
+}
 
 /** Reads `sql` (bound to the last rowid and a page size) a page at a time, in rowid order, passing each row to `each`. */
 async function scanPages<T extends { k: number; data: string }>(ctx: Ctx, sql: string, each: (row: T) => void): Promise<void> {
@@ -94,22 +103,26 @@ async function scanForMedia(
   // `counts`: only the rows it accepts are visited and counted (the collection name and creator are read only then). A
   // revision is judged by its entry.
   const named = counts !== undefined;
-  const counted = (r: Partial<Counted> & { status?: Status | null }) =>
-    !named || counts({ collection: r.collection ?? null, status: r.status ?? null, createdBy: r.createdBy ?? null });
+  type Row = { status?: Status | null; collection?: string | null; createdBy?: string | null; publishedAt?: string | null; unpublishAt?: string | null; deletedAt?: string | null };
+  const counted = (r: Row, revision: boolean) => !named || counts({
+    collection: r.collection ?? null, status: r.status ?? null, createdBy: r.createdBy ?? null, publishedAt: r.publishedAt ?? null,
+    unpublishAt: r.unpublishAt ?? null, trashed: r.deletedAt != null, revision,
+  });
+  const facts = "c.name AS collection, e.status, e.created_by AS createdBy, e.published_at AS publishedAt, e.unpublish_at AS unpublishAt";
   await scanPages<ScannedEntry & { k: number }>(
     ctx,
     named
-      ? "SELECT e.rowid AS k, e.status, e.deleted_at AS deletedAt, e.data, c.name AS collection, e.created_by AS createdBy FROM entries e LEFT JOIN collections c ON c.id = e.collection_id WHERE e.rowid > ? ORDER BY e.rowid LIMIT ?"
+      ? `SELECT e.rowid AS k, e.deleted_at AS deletedAt, e.data, ${facts} FROM entries e LEFT JOIN collections c ON c.id = e.collection_id WHERE e.rowid > ? ORDER BY e.rowid LIMIT ?`
       : "SELECT e.rowid AS k, e.status, e.deleted_at AS deletedAt, e.data FROM entries e WHERE e.rowid > ? ORDER BY e.rowid LIMIT ?",
-    (r) => { collect(r.data); if (counted(r)) visit?.(r); },
+    (r) => { collect(r.data); if (counted(r, false)) visit?.(r); },
   );
   let revisions = 0;
-  await scanPages<{ k: number; data: string } & Partial<Counted>>(
+  await scanPages<{ k: number; data: string } & Row>(
     ctx,
     named
-      ? "SELECT r.rowid AS k, r.data, c.name AS collection, e.status, e.created_by AS createdBy FROM entry_revisions r LEFT JOIN entries e ON e.id = r.entry_id LEFT JOIN collections c ON c.id = e.collection_id WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?"
+      ? `SELECT r.rowid AS k, r.data, e.deleted_at AS deletedAt, ${facts} FROM entry_revisions r LEFT JOIN entries e ON e.id = r.entry_id LEFT JOIN collections c ON c.id = e.collection_id WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?`
       : "SELECT rowid AS k, data FROM entry_revisions WHERE rowid > ? ORDER BY rowid LIMIT ?",
-    (r) => { collect(r.data); if (counted(r)) revisions++; },
+    (r) => { collect(r.data); if (counted(r, true)) revisions++; },
   );
   return { used, revisions };
 }
@@ -175,22 +188,36 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
 
 /**
  * Sizes of the database, media and entries. `unused` is exactly what `pruneMedia` (default options) would list. Entries,
- * revisions and private files count only in the collections the caller reads (a table that leaves some out, such as
- * `payroll: visitor`), and where it is a contributor only the published entries and its own drafts (with their
- * revisions); public media and the database are the whole site's.
+ * revisions and private files count only what the caller reads (0.37.0): in a collection where it is an editor or above,
+ * everything; where it is a contributor, the published entries and its own drafts, and the files it may open; where it is
+ * a reader, the live published entries and the files it may open, and no trashed entry or revision (it lists neither);
+ * a collection it does not read (a table that leaves it out, a hidden restricted one), nothing. A file opens as in
+ * mediaOpenSql: its uploader, or a live entry of its collection that the caller reads holds it, found on the one scan
+ * usage already makes (no further query). Public media and the database are the whole site's. A caller that is an editor
+ * or above everywhere counts everything.
  */
 export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
   await cleanExpiredUploads(ctx);
   const set = collectionsAtLeast(ctx, "reader");
   const inSet = (c: string | null): c is string => c !== null && (set.all ? !set.except.includes(c) : set.only.includes(c));
-  // A collection where the caller is a contributor counts what it reads there (seesDraftsOf "own").
-  const ownOnly = JSON.stringify(collectionsAtLeast(ctx, "contributor")) !== JSON.stringify(collectionsAtLeast(ctx, "editor"));
-  const own = ctx.user?.id ?? null;
-  const reads = set.all && set.except.length === 0 && !ownOnly
-    ? undefined
-    : (r: Counted) => inSet(r.collection) && (
-      seesDraftsOf(ctx, r.collection) !== "own" || r.status === "published" || (own !== null && r.createdBy === own));
+  const editors = collectionsAtLeast(ctx, "editor");
+  const everything = editors.all && editors.except.length === 0;
+  const drafts = new Map<string, "all" | "own" | "none">();
+  const draftsOf = (c: string) => drafts.get(c) ?? drafts.set(c, seesDraftsOf(ctx, c)).get(c)!;
+  const me = ctx.user?.id;
+  const now = ctx.now().toISOString();
+  /** canRead over a scanned row; a trashed entry and a revision only where the caller lists them (contributor or above). */
+  const reads = (r: Counted): boolean => {
+    if (!inSet(r.collection) || r.status === null) return false;
+    const d = draftsOf(r.collection);
+    if (d !== "none") return readsDraftOf(d, me, { status: r.status, createdBy: r.createdBy });
+    return !r.trashed && !r.revision && r.status === "published" && r.publishedAt !== null && r.publishedAt <= now &&
+      (r.unpublishAt === null || r.unpublishAt > now);
+  };
+  // "<collection>/<id>": a file private to that collection held by a live entry there that the caller reads (where it is
+  // below editor), as mediaOpenSql's heldBy.
+  const held = new Set<string>();
   const entries = { count: 0, drafts: 0, trashed: 0 };
   const { used, revisions } = await scanForMedia(ctx, (e) => {
     if (e.deletedAt !== null) {
@@ -199,24 +226,31 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
     }
     entries.count++;
     if (e.status === "draft") entries.drafts++;
-  }, reads);
+    if (!everything && e.collection && draftsOf(e.collection) !== "all") {
+      for (const m of e.data.matchAll(MEDIA_ID_IN_TEXT)) held.add(`${e.collection}/${m[1]}`);
+    }
+  }, everything ? undefined : reads);
   const at = cutoff(ctx);
   const [media, uploads] = await ctx.db.batch([
     ctx.db.prepare(
       // A file of a trashed collection is part of that trash item, so it counts as trashed (and never as unused, as prune).
-      `SELECT m.id, v.bytes AS size, m.created_at, COALESCE(m.deleted_at, ` +
-        `(SELECT c.deleted_at FROM collections c WHERE c.name = m.collection AND c.deleted_at IS NOT NULL)) AS deleted_at, ` +
-        `${FORM_UPLOAD_SQL("m")} AS form, m.collection FROM media m JOIN ` +
+      // `live`: its collection is live (a file opens only there, mediaOpenSql).
+      `SELECT m.id, v.bytes AS size, m.created_at, COALESCE(m.deleted_at, c.deleted_at) AS deleted_at, ` +
+        `${FORM_UPLOAD_SQL("m")} AS form, m.collection, m.created_by, c.id IS NOT NULL AND c.deleted_at IS NULL AS live FROM media m JOIN ` +
         "(SELECT media_id, SUM(size) AS bytes FROM (SELECT DISTINCT media_id, r2_key, size FROM media_versions) GROUP BY media_id) v " +
-        "ON v.media_id = m.id",
+        "ON v.media_id = m.id LEFT JOIN collections c ON c.name = m.collection",
     ),
     // Live sessions only: an expired one can no longer complete (and is cleaned up a batch at a time).
     ctx.db.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM media_uploads WHERE expires_at > ?").bind(ctx.now().toISOString()),
   ]);
   const none = (): Bucket => ({ count: 0, bytes: 0 });
   const b: Record<"inUse" | "unused" | "recent" | "trashed" | "orphans", Bucket> = { inUse: none(), unused: none(), recent: none(), trashed: none(), orphans: none() };
-  for (const m of media.results as { id: string; size: number; created_at: string; deleted_at: string | null; form: number; collection: string | null }[]) {
-    if (reads && m.collection !== null && !inSet(m.collection)) continue;
+  type MediaUsageRow = { id: string; size: number; created_at: string; deleted_at: string | null; form: number; collection: string | null; created_by: string | null; live: number };
+  /** A private file the caller may open: where it is below editor, its own upload or a file a readable entry holds. */
+  const opens = (m: MediaUsageRow & { collection: string }) =>
+    draftsOf(m.collection) === "all" || (m.live === 1 && ((me !== undefined && m.created_by === me) || held.has(`${m.collection}/${m.id}`)));
+  for (const m of media.results as MediaUsageRow[]) {
+    if (!everything && m.collection !== null && (!inSet(m.collection) || !opens(m as MediaUsageRow & { collection: string }))) continue;
     const k = m.deleted_at !== null ? b.trashed : used.has(m.id) ? b.inUse : m.form === 1 ? b.orphans : m.created_at <= at ? b.unused : b.recent;
     k.count++;
     k.bytes += m.size;

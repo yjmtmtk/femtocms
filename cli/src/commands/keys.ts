@@ -132,10 +132,15 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
 
   const { items: users } = await client.request<{ items: { id: string; name: string; roles: RoleTable; removedAt: string | null }[] }>("GET", "/api/users");
   const found = users.find((u) => u.id === user) ?? users.find((u) => fold(u.name) === fold(user));
-  if (!found || found.removedAt) {
-    throw new ApiError(404, "not_found", `User "${user}" not found`, {
-      hint: noSuchUserHint(user, found ? found.name : null),
-    });
+  if (found?.removedAt) {
+    throw new ApiError(404, "not_found", `User "${user}" not found`, { hint: noSuchUserHint(user, found.name) });
+  }
+  if (!found) {
+    // Not in the caller's list: the server says why (no such user, or, for a delegate, someone they did not invite, such
+    // as a former invitee made independent). It refuses; if the user appeared meanwhile, its ticket is revoked at once.
+    const made = await client.request<{ info: KeyInfo }>("POST", path, { json: body });
+    await keysRevoke(client, made.info.id, {});
+    throw new Error(`User "${user}" was added while this ran, so its invitation was revoked at once. Run this again`);
   }
   const top = topRole(rolesOf(found));
   if (top === "reader") {

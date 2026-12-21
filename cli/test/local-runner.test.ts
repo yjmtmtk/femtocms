@@ -645,6 +645,9 @@ describe("local runner: the commands that set up users, against the Worker", { t
       expect(narrowed).toMatchObject({ user: { roles: { "*": "reader", column: "contributor" } }, widerInvitees: ["hana"] });
       const freed = await usersUpdate(owner, "hana", { independent: true, canInvite: true, name: "hanako" });
       expect(freed.user).toMatchObject({ name: "hanako", invitedBy: null, canInvite: true });
+      // The former delegate gets the server's refusal, not "not found"; an unknown name is the server's 404.
+      await expect(keysCreate(dee, "hanako", { invite: true })).rejects.toMatchObject({ status: 403, message: "You manage only the users you invited" });
+      await expect(keysCreate(dee, "ghost", { invite: true })).rejects.toMatchObject({ status: 404, message: 'User "ghost" not found' });
       expect((await usersUpdate(owner, "hanako", { canInvite: false })).user.canInvite).toBe(false);
 
       // femtocms php: the render user is a reader everywhere; another table is refused with the new command.

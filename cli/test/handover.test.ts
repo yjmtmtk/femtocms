@@ -276,18 +276,45 @@ describe("keys create --invite", () => {
     expect(posts(s.calls)).toEqual([]);
   });
 
-  it("--invite for an unknown or removed user fails before any POST, with a hint that names the user like the server does", async () => {
+  it("--invite for a removed user fails before any POST, with a hint that names the user like the server does", async () => {
     const s = server();
     for (const [ref, hint] of [
-      ["nobody", "Run users add nobody --roles ... first."],
       ["gone", "Run users add gone --roles ... first."],
       ["u_gone00000001", "Run users add gone --roles ... first."],
-      ["u_zzzzzzzzzzzz", "Run users add <name> --roles <table> first."],
-      ["Jiro Sato", 'Run users add "Jiro Sato" --roles ... first.'],
     ]) {
       await expect(keysCreate(s.client, ref, { invite: true })).rejects.toMatchObject({ code: "not_found", hint });
     }
     expect(posts(s.calls)).toEqual([]);
+  });
+
+  it("--invite for a user missing from the caller's list shows the server's answer: no such user, or not theirs (a delegate's former invitee)", async () => {
+    const calls: string[] = [];
+    const answers: Record<string, { status: number; error: { code: string; message: string; hint: string } }> = {
+      nobody: { status: 404, error: { code: "not_found", message: 'User "nobody" not found', hint: "Run users add nobody --roles ... first." } },
+      hanako: { status: 403, error: { code: "forbidden", message: "You manage only the users you invited", hint: 'Ask a manager or admin to change "hanako".' } },
+    };
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/api/users") return Response.json({ items: users });
+      const a = answers[decodeURIComponent(path.split("/")[3] ?? "")];
+      if (init?.method === "POST" && a) return Response.json({ error: a.error }, { status: a.status });
+      // A user added between the list and the POST: the server makes the ticket, which the CLI revokes at once.
+      if (init?.method === "POST" && path === "/api/users/late/keys") return Response.json({ invitation: TICKET, info: { ...ticketInfo, id: "k_late" } }, { status: 201 });
+      if (init?.method === "DELETE" && path === "/api/keys/k_late") return Response.json({ ...ticketInfo, id: "k_late", revokedAt: "t" });
+      return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    }) as typeof fetch;
+    const client = new FemtoClient({ url: "https://cms.example.com/", key: OWNER_KEY }, fetchImpl);
+    for (const [ref, a] of Object.entries(answers)) {
+      calls.length = 0;
+      await expect(keysCreate(client, ref, { invite: true })).rejects.toMatchObject({ status: a.status, ...a.error });
+      expect(calls).toEqual(["GET /api/users", `POST /api/users/${ref}/keys`]);
+    }
+    calls.length = 0;
+    const late = await keysCreate(client, "late", { invite: true }).catch((e: Error) => e);
+    expect((late as Error).message).toBe('User "late" was added while this ran, so its invitation was revoked at once. Run this again');
+    expect((late as Error).message).not.toContain(TICKET);
+    expect(calls).toEqual(["GET /api/users", "POST /api/users/late/keys", "DELETE /api/keys/k_late"]);
   });
 
   it("reads the site name from GET /api, so a site served by deploy --site (whose / is the page) still gets its name", async () => {

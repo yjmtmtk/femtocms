@@ -168,10 +168,10 @@ describe("query plans", () => {
     );
     expect(p).toMatch(/SCAN m USING INDEX media_recent/);
     expect(p).not.toMatch(/TEMP B-TREE|CORRELATED LIST/);
-    // The held list: collections, their entries (an index search), the items of each, then the media row by its id.
-    expect(p).toMatch(/SEARCH c USING INDEX sqlite_autoindex_collections_2 \(name=\?\)\n(.*\n)*SEARCH e USING INDEX entries_\w+ \(collection_id=\? AND deleted_at=\?\)\n(.*\n)*SCAN j VIRTUAL TABLE INDEX \d+:\n(.*\n)*SEARCH m2 USING INDEX sqlite_autoindex_media_1 \(id=\?\)/);
+    // The held list: collections, their entries (an index search), the pieces and the items of each, then the media row by its id.
+    expect(p).toMatch(/SEARCH c USING INDEX sqlite_autoindex_collections_2 \(name=\?\)\n(.*\n)*SEARCH e USING INDEX entries_\w+ \(collection_id=\? AND deleted_at=\?\)\n(.*\n)*SCAN p VIRTUAL TABLE INDEX \d+:\n(.*\n)*SCAN j VIRTUAL TABLE INDEX \d+:\n(.*\n)*SEARCH m2 USING INDEX sqlite_autoindex_media_1 \(id=\?\)/);
     expect(p).toMatch(/SEARCH m3 USING INDEX media_collection/);
-    expect(p).toMatch(/CORRELATED SCALAR SUBQUERY \d+\nSEARCH m4 USING INDEX media_collection \(collection=\?\)/); // an entry past HELD_SPLIT_MAX only
+    expect(p).not.toMatch(/CORRELATED SCALAR SUBQUERY/); // an entry past HELD_SPLIT_MAX is read in pieces, not checked per file
     // One file (no `many`): heldBy, the per-row scan of the file's collection.
     const one = mediaOpenSql(ctx);
     expect(await planOf(`SELECT m.* FROM media m WHERE m.id = ? AND ${one.sql}`, ["m_000000000001", ...one.binds])).toMatch(/CORRELATED SCALAR SUBQUERY/);

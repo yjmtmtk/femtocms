@@ -2,6 +2,14 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.36.1 (2026-12-21)
+
+A wording patch: hints that named only an MCP tool now name the CLI command first, then the MCP tool, because the same hint reaches the CLI and HTTP users too. No database change.
+
+### Changed
+
+- **Hints name the CLI command, then the MCP tool.** "Call list_collections to see the existing collections." is now "See the existing collections with collections list, or list_collections over MCP." The same goes for the not-found hints for entries (`entries list <collection>`), media (`media list`, `trash list`), the trash (`trash list`), revisions (`entries revisions <collection> <id>`) and a form's `for` field (`collections get <name>`), and for the hints that sent a caller to restore from the trash (`trash restore <id>`), request a review (`entries request-review <collection> <id>`) or change a collection or an entry (`collections update`, `entries update`, `entries batch`). The meaning and any closing clause (such as "nothing was deleted") are unchanged, and a stray fragment in the unknown-form-field hint is now a sentence. Hint text is for people and AIs to read, not a stable interface: a script that matched on the old wording should match `error.code` instead. No action needed otherwise.
+
 ## 0.36.0 (2026-12-21)
 
 Each user now has one role table, a role per collection plus `"*"` for every other collection, in place of the role and scope pair, and a user with the new invite permission (`canInvite`, a delegate) adds and manages their own people, never wider than themselves and one level deep. A person who edits their department's collections and reads the rest is one user, and a department head onboards their team without rights over everyone, a step toward one femtocms that a whole company uses with each department running its own part. Database version 19.

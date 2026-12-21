@@ -26,7 +26,7 @@ function checkedWebsite(website: unknown): string {
  * roles is left out: never widened by default), and an active user gets another invitation (their roles never change here).
  * Every check runs before anything is written, in this order: the requested table is one the caller may give, the user is in
  * the caller's reach, a delegate gives roles for a new user, the table (given or restored) is one the caller may give, no
- * reader or submitter (they cannot use MCP), no table change for an active user, a delegate's active invitee is not wider than
+ * submitter (a submitter gets a key), no table change for an active user, a delegate's active invitee is not wider than
  * the delegate, the website, the expiry, limits and where. Then addUser (new or removed user) and
  * createKey, which check again in their writes. `expiresAt`, `limits` and `where` go to the new key (where: never wider than
  * the caller's rule, which a new key copies when where is left out).
@@ -128,7 +128,7 @@ async function assertTicketPending(ctx: Ctx, row: TicketRow | null): Promise<Tic
  * (without it this is a programming error and throws: the place is never skipped). Checks, in order: the ticket is known, not
  * revoked, its user not removed; unused (a second use is `409` plus at most one `key.reuse` row an hour, and revokes nothing);
  * not expired; the key's where rule allows `ctx.from` (before the ticket is used, so a thief outside the fence cannot burn
- * it); with `opts.mcp` (the sign-in page) the user is not a reader or submitter. Then one guarded UPDATE swaps the hash and
+ * it); with `opts.mcp` (the sign-in page) the user is not a reader or submitter (a read or submit key cannot use MCP). Then one guarded UPDATE swaps the hash and
  * prefix and clears `ticket_until`, followed by the `key.redeem` row: of two concurrent exchanges exactly one changes the row,
  * and the other is answered as a second use.
  */

@@ -778,7 +778,7 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
       ? "Give a person access to the collections you work in: creates the user when the name is new (roles is required then: at or below your own role in each collection, with at least one contributor or editor entry), brings back a removed user you invited (with their roles as they were, unless roles is given), or gives an active user you invited a new invitation (their roles never change here; use update_user). " +
         returns + "You never give manager, admin or submitter, or the invite permission (a manager or admin does)."
       : "Give a person access: creates the user when the name is new (roles default to {\"*\": \"editor\"}), brings back a removed user of that name (with their roles as they were, unless roles is given), or gives an active user a new invitation (their roles never change here; use update_user). " +
-        returns + `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).`,
+        returns + `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins and readers (a table of readers only; their note has no MCP line, because a read key cannot use MCP). Submitters are never invited: a submitter gets a key (femtocms keys create <name>).`,
     inputSchema: {
       user: z.string().describe(mine
         ? "The person's name (a new name creates the user), or the name or id (u_...) of a user you invited."

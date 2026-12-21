@@ -107,7 +107,7 @@ async function revokeUnruled(client: FemtoClient, id: string): Promise<never> {
  * Creates a key for an existing user and prints it once; the server never shows it again.
  * With `invite` it makes an invitation instead (`{ info, invitation }`, no key): the person exchanges its one-time ticket once for
  * their own key, and `invitation` is the handover message that holds it; `website` (only with `invite`) adds its Website line.
- * The user's role and the site name are read first, so a reader, an unknown user or a failed read leaves no unused invitation behind.
+ * The user's role and the site name are read first, so a submitter, an unknown user or a failed read leaves no unused invitation behind.
  */
 export async function keysCreate(client: FemtoClient, user: string | undefined, opts: KeysCreateOpts = {}): Promise<KeysCreateResult> {
   if (opts.child) return keysCreateChild(client, user, opts);

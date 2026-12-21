@@ -217,7 +217,7 @@ interface KeyOptions { replace?: boolean; label?: unknown; expiresAt?: unknown; 
  * does not allow this request is refused (it would revoke the key the request is made with).
  * With `invitation: true` it makes a pending row instead: the answer holds a one-time ticket (`fcmsi_…`, valid `INVITATION_DAYS`
  * days or until the key's own expiry when that is sooner) and no key. The ticket never authenticates; it is exchanged once
- * for a key of the same row. The owner, a reader and a submitter cannot be invited (refused before anything is written).
+ * for a key of the same row. The owner and a submitter cannot be invited (refused before anything is written).
  */
 export async function createKey(
   ctx: Ctx, userRef: string, opts: KeyOptions & { invitation: true },

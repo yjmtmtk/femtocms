@@ -343,6 +343,30 @@
       "render": false,
       "php": false,
       "text": "A project folder first used with femtocms older than 0.6 may still hold .femtocms/wrangler.json. dev no longer deletes it: delete it yourself (nothing reads it)."
+    },
+    {
+      "version": "0.36.0",
+      "render": false,
+      "php": false,
+      "text": "Run femtocms upgrade (database version 19). Existing users move to role tables by themselves: a user without collections gets {\"*\": \"<role>\"}, a user limited to collections gets that role in each of them."
+    },
+    {
+      "version": "0.36.0",
+      "render": false,
+      "php": false,
+      "text": "CLI: users add and users update take --roles (news=editor,column=editor, or a bare role for every other collection); --role and --collections are refused with a hint. users set-role, users set-collections and users rename are removed: use users update <name> --roles ... / --name <new>."
+    },
+    {
+      "version": "0.36.0",
+      "render": false,
+      "php": false,
+      "text": "HTTP API: POST and PATCH /api/users take roles (a table such as {\"*\": \"reader\", \"news\": \"editor\"}) in place of role and collections, which are refused (422) with a hint. Users in answers and exports have roles, canInvite and invitedBy in place of role and collections."
+    },
+    {
+      "version": "0.36.0",
+      "render": false,
+      "php": false,
+      "text": "MCP: invite_user and update_user take roles in place of role and collections, which are refused with a hint. Clients read the new schema on connect."
     }
   ]
 }

@@ -12,7 +12,7 @@ import {
 import type { FemtoError } from "../src/core/errors";
 import { getMediaRecord, listMedia, updateMedia, uploadMedia } from "../src/core/media";
 import { trashMediaMany } from "../src/core/media-delete";
-import { pruneMedia } from "../src/core/media-usage";
+import { getUsage, pruneMedia } from "../src/core/media-usage";
 import { presentEntry, readCollectionEntries } from "../src/core/present";
 import { createPreviewUrl } from "../src/core/preview";
 import { getRevision, listRevisions } from "../src/core/revisions";
@@ -355,6 +355,19 @@ describe("per collection: media, trash, log", () => {
     expect(await trashMediaMany(t, [oldPublic, newsFile])).toEqual({ trashed: [oldPublic, newsFile] });
     // The plain "*": editor still moves every file, private ones included.
     expect(await trashMediaMany(whole(), [payrollFile])).toEqual({ trashed: [payrollFile] });
+  });
+
+  it('usage counts entries, revisions and media only of the collections the user reads; "*": editor answers as an admin does', async () => {
+    await updateEntry(admin(), "payroll", (await listEntryRecords(admin(), "payroll", { status: "all" })).items[0]!.id, { data: { title: "p2" } });
+    const all = await getUsage(admin());
+    expect(await getUsage(whole())).toEqual(all);
+    const t = await getUsage(userCtx({ "*": "editor", payroll: "visitor" }, "u_t", "t"));
+    expect(t.entries.count).toBe(all.entries.count - 1); // payroll's one entry
+    expect(t.entries.drafts).toBe(all.entries.drafts - 1);
+    expect(t.entries.revisions).toBe(all.entries.revisions - 1); // payroll's one revision
+    expect(t.media.count).toBe(all.media.count - 1); // payrollFile
+    expect(t.media.bytes).toBeLessThan(all.media.bytes);
+    expect(t.database).toEqual(all.database); // the site's own size
   });
 
   it('the trash lists entries where the user is contributor or above, and collections only through "*"', async () => {

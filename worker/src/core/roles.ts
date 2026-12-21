@@ -271,11 +271,11 @@ export function formatRolesArg(table: RoleTable): string {
 const andList = (items: readonly string[]) =>
   items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 
-/** A table in prose: `editor`, or `editor in column and news; reader in every other collection; none in payroll`. */
+/** A table in prose: `editor`, or `editor in column and news; reader in every other collection; none in payroll`; `none` for an empty table. */
 export function describeRoles(table: RoleTable): string {
   const star = own(table, "*");
   const names = Object.keys(table).filter((k) => k !== "*").sort();
-  if (names.length === 0) return star ?? "";
+  if (names.length === 0) return star ?? "none";
   const groups = new Map<TableRole, string[]>();
   for (const k of names) if (table[k] !== "visitor") groups.set(table[k], [...(groups.get(table[k]) ?? []), k]);
   const parts = [...groups].sort(([a], [b]) => RANK[b] - RANK[a]).map(([role, ns]) => `${role} in ${andList(ns)}`);

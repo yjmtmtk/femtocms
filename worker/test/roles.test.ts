@@ -92,6 +92,7 @@ it("parseRolesArg and formatRolesArg", () => {
 });
 it("describeRoles names the table in prose", () => {
   expect(describeRoles({ "*": "editor" })).toBe("editor");
+  expect(describeRoles({})).toBe("none"); // an empty effective table (a child key's table meets nothing of the user's)
   expect(describeRoles({ news: "editor", column: "editor" })).toBe("editor in column and news");
   expect(describeRoles({ "*": "reader", news: "editor", payroll: "visitor" })).toBe("editor in news; reader in every other collection; none in payroll");
 });

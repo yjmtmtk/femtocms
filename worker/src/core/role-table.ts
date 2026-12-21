@@ -8,7 +8,7 @@
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { cliArg } from "./key-format";
-import { canPublish, describeRoles, publicMediaRoleOf, roleOf, roleRank, type Role } from "./roles";
+import { canPublish, describeRoles, expandTable, publicMediaRoleOf, roleOf, roleRank, type Role } from "./roles";
 
 /** The caller's role in `collection`: its table's entry, else `"*"`; "public" for no entry or `visitor`. Without a user, `ctx.role`. */
 export function roleIn(ctx: Ctx, collection: string): Role {
@@ -23,14 +23,19 @@ export function readRoleIn(ctx: Ctx, collection: string): Role {
 
 /**
  * A user's write where the table gives no role is `forbidden`, before anything is said about the collection (the name as sent).
- * Where only the restriction keeps the user's "*" out, the hint says so and names the change that lets them in.
+ * The hint names the cause: the key's own table when the user's own (expanded) table reaches the collection; else the
+ * restriction when only it keeps the user's "*" out; else the caller's roles.
  */
 export function assertRoleIn(ctx: Ctx, collection: string): void {
   if (!ctx.user || roleIn(ctx, collection) !== "public") return;
-  throw new FemtoError("forbidden", `This key has no role in "${collection}"`, {
-    hint: ctx.user.implicit.includes(collection)
-      ? `"${collection}" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update ${cliArg(ctx.user.name)} --roles ...,${collection}=<role>).`
-      : `Your roles: ${describeRoles(ctx.user.roles)}. Ask a manager or admin to give you a role in "${collection}".`,
+  const u = ctx.user, c = collection;
+  const keyCaused = u.keyRoles !== null && roleOf(expandTable(u.storedRoles, u.restricted).table, c) !== "public";
+  throw new FemtoError("forbidden", `This key has no role in "${c}"`, {
+    hint: keyCaused
+      ? `This key's own table (${describeRoles(u.keyRoles!)}) gives no role in "${c}", though your roles do: use another key, or make a child key whose roles name "${c}".`
+      : u.implicit.includes(c)
+        ? `"${c}" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update ${cliArg(u.name)} --roles ...,${c}=<role>).`
+        : `Your roles: ${describeRoles(u.roles)}. Ask a manager or admin to give you a role in "${c}".`,
   });
 }
 

@@ -47,6 +47,14 @@ async function childWithTable(root: string, roles: RoleTable): Promise<string> {
   return made.key;
 }
 
+/** /mcp refuses a key whose effective strongest role is reader as it refuses any reader key. */
+const READER_MCP = {
+  code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
+  hint: "A reader can only read published entries. Ask an admin to do this, or to change your role.",
+};
+const keyHint = (own: string, c: string) =>
+  `This key's own table (${own}) gives no role in "${c}", though your roles do: use another key, or make a child key whose roles name "${c}".`;
+
 const mcp = (key: string) =>
   api("POST", "/mcp", {
     key, body: { jsonrpc: "2.0", id: 1, method: "tools/list" }, headers: { Accept: "application/json, text/event-stream" },
@@ -169,7 +177,7 @@ describe("child keys with their own table", () => {
     expect((await api("POST", "/api/news", { key: ed, body: { data: { title: "x" } } })).status).toBe(201);
     const refused = await mcp(child);
     expect(refused.status).toBe(403);
-    expect((await json(refused)).error.code).toBe("forbidden");
+    expect((await json(refused)).error).toEqual(READER_MCP);
 
     // Narrowing the user narrows the child at its next request.
     await created("PATCH", "/api/users/ed", { roles: { news: "editor" } });
@@ -181,7 +189,7 @@ describe("child keys with their own table", () => {
     await created("PATCH", "/api/users/ed", { roles: { "*": "manager" } });
     expect((await api("POST", "/api/news", { key: child, body: { data: { title: "x" } } })).status).toBe(403);
     expect((await api("GET", "/api/users", { key: child })).status).toBe(403);
-    expect((await mcp(child)).status).toBe(403);
+    expect((await json(await mcp(child))).error).toEqual(READER_MCP);
     expect((await json(await api("GET", "/api/me", { key: child }))).user).toMatchObject({ role: "reader", roles: { "*": "manager" } });
     expect(await names(child)).toEqual(["memo", "news"]); // a restricted collection: "*" reader, not the manager's reach
   });
@@ -195,16 +203,35 @@ describe("child keys with their own table", () => {
     expect((await json(await api("GET", "/api/news", { key: child }))).items.map((e: { id: string }) => e.id)).toEqual([newsId]);
     expect((await json(await api("GET", "/api/news?status=all", { key: ed }))).items).toHaveLength(2);
     for (const c of ["blog", "memo", "hr-files"]) expect((await api("GET", `/api/${c}`, { key: child })).status, c).toBe(404);
-    for (const c of ["news", "blog", "memo"]) {
+    const hints: Record<string, string> = {
+      news: keyHint("editor in blog", "news"), // the user is an editor there: the key's own table takes it away
+      blog: 'Your roles: none. Ask a manager or admin to give you a role in "blog".',
+      memo: 'Your roles: none. Ask a manager or admin to give you a role in "memo".',
+    };
+    for (const [c, hint] of Object.entries(hints)) {
       const res = await api("POST", `/api/${c}`, { key: child, body: { data: { title: "x" } } });
       expect(res.status, c).toBe(403);
-      expect((await json(res)).error.message).toBe(`This key has no role in "${c}"`);
+      expect((await json(res)).error, c).toEqual({ code: "forbidden", message: `This key has no role in "${c}"`, hint });
     }
     expect((await api("GET", "/api/media", { key: child })).status).toBe(403);
-    expect((await mcp(child)).status).toBe(403);
+    expect((await json(await mcp(child))).error).toEqual(READER_MCP);
     expect((await json(await api("GET", "/api/me", { key: child }))).user).toEqual({
       id: "u_ed", name: "ed", roles: { news: "editor" }, keyRoles: { blog: "editor" }, canInvite: false, role: "reader",
     });
+  });
+
+  it("a write the key's own table refuses, though the user's table reaches it, says so; the restriction still says its own", async () => {
+    const ed = await userKey({ "*": "editor" }, "ed");
+    const child = await childWithTable(ed, { news: "editor" });
+    expect((await api("POST", "/api/news", { key: child, body: { data: { title: "x" } } })).status).toBe(201);
+    let res = await api("POST", "/api/memo", { key: child, body: { data: { title: "x" } } });
+    expect(res.status).toBe(403);
+    expect((await json(res)).error).toEqual({ code: "forbidden", message: 'This key has no role in "memo"', hint: keyHint("editor in news", "memo") });
+    // The user's own "*" does not reach hr-files either: the restriction is the cause, not the key.
+    res = await api("POST", "/api/hr-files", { key: child, body: { data: { title: "x" } } });
+    expect((await json(res)).error.hint).toBe(
+      '"hr-files" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update ed --roles ...,hr-files=<role>).',
+    );
   });
 
   it("a delegate's child key with a table cannot invite; the root key still invites under the stored-table guard", async () => {

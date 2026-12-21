@@ -128,9 +128,59 @@ export function roleRank(role: Role | TableRole): number {
 export function topRole(table: RoleTable): UserRole {
   const values = Object.values(table);
   if (values.includes("submitter")) return "submitter";
-  let top: UserRole = "reader"; // a valid table always holds reader or above
+  let top: UserRole = "reader"; // a valid stored table always holds reader or above; an empty effective table reads as a reader that reaches no collection
   for (const v of values) if (v !== "visitor" && v !== "submitter" && RANK[v] > RANK[top]) top = v;
   return top;
+}
+
+/** A table with `visitor` added for every restricted collection it does not name, when its `"*"` is reader, contributor or editor. `implicit` is the names added, sorted. Any other table comes back unchanged. */
+export function expandTable(table: RoleTable, restricted: readonly string[]): { table: RoleTable; implicit: string[] } {
+  if (!isWorkRole(own(table, "*"))) return { table: canonical(table), implicit: [] };
+  const implicit = restricted.filter((n) => own(table, n) === undefined).sort();
+  return { table: canonical({ ...table, ...Object.fromEntries(implicit.map((n) => [n, "visitor" as const])) }), implicit };
+}
+
+/** The table that gives, at every key, the lower of the two tables' roles (public, visitor and submitter are all none), in the stored shape. */
+export function meetTables(a: RoleTable, b: RoleTable): RoleTable {
+  const lower = (k: string): TableRole | undefined => {
+    const x = roleOf(a, k), y = roleOf(b, k);
+    const r = RANK[x] <= RANK[y] ? x : y;
+    return RANK[r] === 0 ? undefined : (r as TableRole);
+  };
+  const names = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => k !== "*");
+  const star = lower("*");
+  const out: Record<string, TableRole> = {};
+  if (star) out["*"] = star;
+  for (const k of names) {
+    const r = lower(k);
+    if (r !== star) {
+      if (r) out[k] = r;
+      else if (star) out[k] = "visitor";
+    }
+  }
+  return canonical(out);
+}
+
+/** The table every access check reads: the user's table, meet the calling key's table (null: none), each expanded over the restricted collections. `implicit` lists the restricted names the user's `"*"` no longer reaches that the result leaves closed. */
+export function effectiveTable(
+  user: RoleTable, key: RoleTable | null, restricted: readonly string[],
+): { roles: RoleTable; implicit: string[] } {
+  const u = expandTable(user, restricted);
+  if (key === null) return { roles: u.table, implicit: u.implicit };
+  const roles = meetTables(u.table, expandTable(key, restricted).table);
+  return { roles, implicit: u.implicit.filter((n) => roleOf(roles, n) === "public") };
+}
+
+const KEY_TABLE_ROLES: readonly TableRole[] = ["reader", "contributor", "editor", "visitor"];
+
+/** Checks a child key's table: a valid table of reader, contributor, editor and visitor only. Else `validation_failed` with an issue per offending key. */
+export function checkedKeyRoles(input: unknown): RoleTable {
+  const table = checkedRoles(input);
+  const issues: Issue[] = Object.entries(table)
+    .filter(([, v]) => !KEY_TABLE_ROLES.includes(v))
+    .map(([k, v]) => ({ path: `roles.${k}`, message: "a child key's table takes reader, contributor, editor and visitor", received: v }));
+  if (issues.length) throw invalid(issues, "Invalid roles", ROLES_HINT);
+  return table;
 }
 
 /** Rights on public media (files of no collection): editor with a `"*"` of editor or above, contributor with any contributor or editor entry, else none. */

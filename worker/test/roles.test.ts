@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FemtoError } from "../src/core/errors";
 import {
-  canInviteProblem, canManageUser, checkedRoles, describeRoles, formatRolesArg, inManagerReach, legacyTable, parseRolesArg,
+  canInviteProblem, canManageUser, checkedKeyRoles, checkedRoles, describeRoles, effectiveTable, expandTable, formatRolesArg, meetTables, inManagerReach, legacyTable, parseRolesArg,
   publicMediaRoleOf, roleOf, roleRank, rolesJson, topRole, widerKeys, type Role, type RoleTable,
 } from "../src/core/roles";
 
@@ -94,4 +94,44 @@ it("describeRoles names the table in prose", () => {
   expect(describeRoles({ "*": "editor" })).toBe("editor");
   expect(describeRoles({ news: "editor", column: "editor" })).toBe("editor in column and news");
   expect(describeRoles({ "*": "reader", news: "editor", payroll: "visitor" })).toBe("editor in news; reader in every other collection; none in payroll");
+});
+
+describe("0.37.0 table helpers", () => {
+  it('expandTable adds visitor entries only for a "*" of reader, contributor or editor', () => {
+    for (const star of ["reader", "contributor", "editor"] as const) {
+      expect(expandTable({ "*": star, news: "editor" }, ["hr", "news"])).toEqual({ table: { "*": star, hr: "visitor", news: "editor" }, implicit: ["hr"] });
+    }
+    for (const t of [{ "*": "manager" }, { "*": "admin" }, { form: "submitter" }, { news: "editor" }] as RoleTable[]) {
+      expect(expandTable(t, ["hr", "news", "form"])).toEqual({ table: t, implicit: [] });
+    }
+    expect(expandTable({ "*": "reader", hr: "reader" }, ["hr"])).toEqual({ table: { "*": "reader", hr: "reader" }, implicit: [] });
+  });
+  it("meetTables takes the lower role per key and writes the stored shape", () => {
+    expect(meetTables({ "*": "manager" }, { "*": "editor" })).toEqual({ "*": "editor" });
+    expect(meetTables({ "*": "editor", payroll: "reader" }, { "*": "reader", news: "editor" })).toEqual({ "*": "reader", news: "editor" });
+    expect(meetTables({ "*": "reader", hr: "visitor" }, { "*": "editor", hr: "editor" })).toEqual({ "*": "reader", hr: "visitor" });
+    expect(meetTables({ news: "editor" }, { "*": "reader" })).toEqual({ news: "reader" });
+    expect(meetTables({ news: "editor" }, { blog: "editor" })).toEqual({});
+    const stars = ["reader", "contributor", "editor", "manager", "admin"] as const;
+    for (const a of stars) for (const b of stars) {
+      const lower = roleRank(a) <= roleRank(b) ? a : b;
+      expect(meetTables({ "*": a }, { "*": b })).toEqual({ "*": lower });
+    }
+  });
+  it("effectiveTable expands both tables before the meet and keeps implicit names still closed", () => {
+    expect(effectiveTable({ "*": "editor" }, { "*": "reader", hr: "reader" }, ["hr"])).toEqual({ roles: { "*": "reader", hr: "visitor" }, implicit: ["hr"] });
+    expect(effectiveTable({ "*": "editor" }, null, ["hr"])).toEqual({ roles: { "*": "editor", hr: "visitor" }, implicit: ["hr"] });
+    expect(effectiveTable({ "*": "reader", hr: "editor" }, { "*": "reader" }, ["hr"])).toEqual({ roles: { "*": "reader", hr: "visitor" }, implicit: [] });
+  });
+  it("checkedKeyRoles accepts reader, contributor, editor and visitor only", () => {
+    expect(checkedKeyRoles({ "*": "reader", payroll: "visitor" })).toEqual({ "*": "reader", payroll: "visitor" });
+    expect(checkedKeyRoles({ invoices: "reader" })).toEqual({ invoices: "reader" });
+    const issues = (input: unknown) => { try { checkedKeyRoles(input); } catch (e) { expect((e as FemtoError).code).toBe("validation_failed"); return (e as FemtoError).issues; } };
+    expect(issues({ "*": "manager" })).toEqual([{ path: "roles.*", message: "a child key's table takes reader, contributor, editor and visitor", received: "manager" }]);
+    expect(issues({ form: "submitter" })?.map((i) => i.path)).toEqual(["roles.form"]);
+    expect(issues({ "*": "visitor" })).toEqual([{ path: "roles.*", message: '"*" cannot be visitor: leave "*" out instead' }]);
+  });
+  it("topRole of an empty table is reader", () => {
+    expect(topRole({})).toBe("reader");
+  });
 });

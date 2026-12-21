@@ -196,6 +196,17 @@ describe("scheduling", () => {
     expect(r.structuredContent.warnings).toEqual([`data.category points at ${facet.id}, which the public cannot see (draft), so public pages show nothing for it.`]);
   });
 
+  it("create_collection and update_collection take restricted, and a non-boolean is refused", async () => {
+    const client = await connect(K);
+    const created = await call(client, "create_collection", { name: "hr-files", restricted: true, fields: [{ name: "title", type: "text" }] });
+    expect(created.structuredContent.restricted).toBe(true);
+    const off = await call(client, "update_collection", { name: "hr-files", patch: { restricted: false } });
+    expect(off.structuredContent.restricted).toBe(false);
+    const bad = await call(client, "update_collection", { name: "hr-files", patch: { restricted: "yes" } });
+    expect(bad.isError).toBe(true);
+    expect(JSON.stringify(bad.content)).toContain("restricted");
+  });
+
   it("create_collection takes href, and update_collection clears it with null", async () => {
     const client = await connect(K);
     const made = await call(client, "create_collection", { ...news, href: "https://example.com/news/{slug}" });

@@ -181,7 +181,7 @@ export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: st
 // The collection's columns come aliased c_*, so they do not shadow the entry's.
 const WITH_COLLECTIONS_SQL =
   "SELECT e.*, c.id AS c_id, c.name AS c_name, c.label AS c_label, c.description AS c_description, c.kind AS c_kind, " +
-  "c.public AS c_public, c.href AS c_href, c.fields AS c_fields, c.created_at AS c_created_at, c.updated_at AS c_updated_at " +
+  "c.public AS c_public, c.restricted AS c_restricted, c.href AS c_href, c.fields AS c_fields, c.created_at AS c_created_at, c.updated_at AS c_updated_at " +
   "FROM entries e JOIN collections c ON c.id = e.collection_id " +
   "WHERE e.id IN (SELECT value FROM json_each(?)) AND e.deleted_at IS NULL " +
   "AND c.name IN (SELECT value FROM json_each(?)) AND c.deleted_at IS NULL";
@@ -201,7 +201,7 @@ export async function getEntriesWithCollections(
     if (!c) {
       c = toCollection({
         id: r.c_id, name: r.c_name, label: r.c_label, description: r.c_description, kind: r.c_kind, public: r.c_public,
-        href: r.c_href, fields: r.c_fields, created_at: r.c_created_at, updated_at: r.c_updated_at, deleted_at: null,
+        restricted: r.c_restricted, href: r.c_href, fields: r.c_fields, created_at: r.c_created_at, updated_at: r.c_updated_at, deleted_at: null,
       } as CollectionRow);
       byId.set(r.collection_id, c);
     }

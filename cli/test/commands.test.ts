@@ -1181,6 +1181,21 @@ describe("commander wiring", () => {
     expect(err.join("")).toBe(`Warning: ${warning}\n`);
   });
 
+  it("collections list prints a restricted column: yes or -", async () => {
+    const r = recorder({ "GET /api/collections": { items: [
+      { ...newsCollection, fields: [{ name: "title", type: "text" }], restricted: false },
+      { ...newsCollection, name: "hr-files", label: "人事", fields: [], public: false, restricted: true },
+    ] } });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("collections", "list");
+    const rows = out.join("").trimEnd().split("\n").map((l) => l.trim().split(/\s{2,}/));
+    expect(rows).toEqual([
+      ["name", "kind", "fields", "restricted", "label"],
+      ["news", "list", "1", "-", "お知らせ"],
+      ["hr-files", "list", "0", "yes", "人事"],
+    ]);
+  });
+
   it("collections update prints the removed fields and how many entries held a value; --json prints the answer as it is", async () => {
     const removed = [{ field: "sku", entries: 2994 }, { field: "items.note", entries: 1 }];
     const r = recorder({ "PATCH /api/collections/news": { ...newsCollection, removed } });

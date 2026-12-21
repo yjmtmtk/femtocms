@@ -217,6 +217,9 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
         description: z.string().optional().describe("What this collection is for."),
         kind: z.enum(["list", "single"]).optional().describe("\"list\" (default) for many entries, \"single\" for exactly one entry."),
         public: z.boolean().optional().describe("Whether published entries can be read without an API key. Default true."),
+        restricted: z.boolean().optional().describe(
+          "Whether the collection is closed to every \"*\" entry of a role table: only users whose roles name it, managers and admins reach it. Default false.",
+        ),
         href: z.string().optional().describe(
           "Where an entry's page lives on the website, as an absolute URL template, e.g. \"https://example.com/news/{slug}\" ({slug} falls back to the id). It takes {slug}, {id}, {status}, {publishedAt}, {unpublishAt}, {createdAt}, {updatedAt} and top-level field names; a placeholder that names nothing is refused. Used for the links in the collection's RSS feed (/feed/<name>).",
         ),
@@ -243,7 +246,7 @@ function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights)
       inputSchema: {
         name: collectionName,
         patch: z.record(z.string(), z.unknown()).describe(
-          "Properties to change: any of label, description, kind, public, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
+          "Properties to change: any of label, description, kind, public, restricted, href (null clears it), fields (the complete new field list; a field may carry renamedFrom).",
         ),
         allowRemove: z.array(z.string()).optional().describe(
           'Fields this update may remove although entries hold values in them: "body", or "items.sku" for a field inside a list. A removed field\'s values are deleted (kept in each entry\'s revisions).',

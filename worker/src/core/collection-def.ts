@@ -55,6 +55,7 @@ const baseShape = {
   description: z.string().optional(),
   kind: z.enum(["list", "single"]).optional(),
   public: z.boolean().optional(),
+  restricted: z.boolean().optional(),
   href: z.string().nullable().optional(),
 };
 const nameSchema = z.string().regex(COLLECTION_NAME_RE, "Collection name must start with a lowercase letter and use only lowercase letters, digits and hyphens, up to 40 characters");

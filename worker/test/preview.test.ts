@@ -252,7 +252,7 @@ describe("?preview= and POST /api/:c/:id/preview", () => {
 
 describe("renderPreviewPage", () => {
   const collection: Collection = {
-    id: "c_x", name: "news", label: "お知らせ<b>", description: null, kind: "list", public: true, href: null,
+    id: "c_x", name: "news", label: "お知らせ<b>", description: null, kind: "list", public: true, restricted: false, href: null,
     createdAt: "", updatedAt: "",
     fields: [
       { name: "title", type: "text", label: "題名\"'" },

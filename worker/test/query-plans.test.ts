@@ -195,7 +195,7 @@ describe("query plans", () => {
 
   it("the page statement is 0.18's", async () => {
     const collection: Collection = {
-      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null,
+      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
       fields: [{ name: "title", type: "text" }, { name: "category", type: "text" }], createdAt: NOW, updatedAt: NOW,
     };
     const cases: [string, "public" | "admin", Parameters<typeof buildListQuery>[1], string, boolean][] = [
@@ -220,7 +220,7 @@ describe("query plans", () => {
 
   it("buildListQuery output plans like the pins", async () => {
     const collection: Collection = {
-      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, href: null, fields: [],
+      id: CID, name: "posts", label: null, description: null, kind: "list", public: true, restricted: false, href: null, fields: [],
       createdAt: NOW, updatedAt: NOW,
     };
     const plan = async (params: Parameters<typeof buildListQuery>[1], role: "public" | "admin") => {

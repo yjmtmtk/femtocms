@@ -12,6 +12,7 @@ import { emptyTrash, restoreFromTrash, trashCollection, trashEntry } from "../sr
 import { countingDb } from "./fixtures/count-db";
 import { api, K } from "./fixtures/ledger";
 import { ctxOf, privateSite } from "./fixtures/private";
+import { seedUser } from "./fixtures/users";
 import { json } from "./fixtures/http";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -1000,5 +1001,87 @@ describe("a collection that owns private files", () => {
     await privateSite();
     await expect(env.DB.batch([privateFilesGuard(env.DB, "quotes")])).rejects.toThrow(/owns_private_files/);
     await expect(env.DB.batch([privateFilesGuard(env.DB, "staff")])).resolves.toBeDefined();
+  });
+});
+
+describe("restricted collections", () => {
+  const def = { name: "hr-files", fields: [{ name: "title", type: "text" }] };
+  const logged = async () =>
+    (await env.DB.prepare("SELECT detail FROM activity WHERE action = 'collection.update' ORDER BY id").all<{ detail: string }>()).results.map((r) => JSON.parse(r.detail));
+
+  it("restricted is stored, answered and logged", async () => {
+    expect((await createCollection(admin(), { ...def, restricted: true })).restricted).toBe(true);
+    expect((await getCollection(admin(), "hr-files")).restricted).toBe(true);
+    expect((await createCollection(admin(), { name: "plain", fields: [] })).restricted).toBe(false);
+    expect((await listCollections(admin())).map((c) => [c.name, c.restricted]).sort()).toEqual([["hr-files", true], ["plain", false]]);
+    await expect(createCollection(admin(), { name: "bad", restricted: "yes", fields: [] })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "restricted" })],
+    });
+    await expect(updateCollection(admin(), "plain", { restricted: 1 })).rejects.toMatchObject({
+      code: "validation_failed", issues: [expect.objectContaining({ path: "restricted" })],
+    });
+    expect((await updateCollection(admin(), "plain", { restricted: true })).restricted).toBe(true);
+    expect((await getCollection(admin(), "plain")).restricted).toBe(true);
+    await updateCollection(admin(), "plain", { restricted: true }); // the same value again changes and logs nothing
+    await updateCollection(admin(), "plain", { restricted: false });
+    expect(await logged()).toEqual([{ changed: ["restricted"] }, { changed: ["restricted"] }]);
+  });
+
+  describe("switching it warns with the users that lose or gain \"*\"", () => {
+    const seed = async () => {
+      await seedUser("u_sato", "sato", { "*": "reader" });
+      await seedUser("u_ito", "ito", { "*": "editor" });
+      await seedUser("u_mgr", "mgr", { "*": "manager" });
+      await seedUser("u_hr", "hr", { "*": "reader", "hr-files": "editor" });
+      await seedUser("u_form", "form", { inquiries: "submitter" });
+      await seedUser("u_gone", "gone", { "*": "reader" });
+      await env.DB.prepare("UPDATE users SET removed_at = ? WHERE id = 'u_gone'").bind("2026-12-02T00:00:00.000Z").run();
+    };
+
+    it("names them sorted, and says nothing when nothing changes", async () => {
+      await createCollection(admin(), def);
+      await seed();
+      const on = await updateCollection(admin(), "hr-files", { restricted: true });
+      expect(on.warnings).toEqual([
+        'restricted: 2 users read "hr-files" only through "*" and no longer reach it: ito, sato. Give them an entry (users update <name> --roles ...,hr-files=<role>) if they should.',
+      ]);
+      const off = await updateCollection(admin(), "hr-files", { restricted: false });
+      expect(off.warnings).toEqual(['restricted off: 2 users now reach "hr-files" through "*": ito, sato.']);
+      // An update that does not change restricted never warns.
+      expect((await updateCollection(admin(), "hr-files", { label: "HR" })).warnings).toBeUndefined();
+      await updateCollection(admin(), "hr-files", { restricted: true });
+      expect((await updateCollection(admin(), "hr-files", { restricted: true, label: "HR files" })).warnings).toBeUndefined();
+    });
+
+    it("says one user in the singular", async () => {
+      await createCollection(admin(), def);
+      await seedUser("u_sato", "sato", { "*": "reader" });
+      expect((await updateCollection(admin(), "hr-files", { restricted: true })).warnings).toEqual([
+        'restricted: 1 user reads "hr-files" only through "*" and no longer reaches it: sato. Give them an entry (users update <name> --roles ...,hr-files=<role>) if they should.',
+      ]);
+      expect((await updateCollection(admin(), "hr-files", { restricted: false })).warnings).toEqual(['restricted off: 1 user now reaches "hr-files" through "*": sato.']);
+    });
+
+    it("names at most 20, then how many more", async () => {
+      await createCollection(admin(), def);
+      const names = Array.from({ length: 23 }, (_, i) => `user${String(i).padStart(2, "0")}`);
+      for (const [i, n] of names.entries()) await seedUser(`u_${n}`, n, { "*": (["reader", "contributor", "editor"] as const)[i % 3]! });
+      const first20 = names.slice(0, 20).join(", ");
+      expect((await updateCollection(admin(), "hr-files", { restricted: true })).warnings).toEqual([
+        `restricted: 23 users read "hr-files" only through "*" and no longer reach it: ${first20} and 3 more. Give them an entry (users update <name> --roles ...,hr-files=<role>) if they should.`,
+      ]);
+      expect((await updateCollection(admin(), "hr-files", { restricted: false })).warnings).toEqual([
+        `restricted off: 23 users now reach "hr-files" through "*": ${first20} and 3 more.`,
+      ]);
+    });
+
+    it("has no warning when only users with an entry, managers and submitters are around", async () => {
+      await createCollection(admin(), def);
+      await seedUser("u_mgr", "mgr", { "*": "manager" });
+      await seedUser("u_hr", "hr", { "*": "reader", "hr-files": "editor" });
+      await seedUser("u_form", "form", { inquiries: "submitter" });
+      expect((await updateCollection(admin(), "hr-files", { restricted: true })).warnings).toBeUndefined();
+      expect((await updateCollection(admin(), "hr-files", { restricted: false })).warnings).toBeUndefined();
+    });
   });
 });

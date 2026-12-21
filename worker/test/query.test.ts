@@ -306,7 +306,7 @@ describe("visibleWhere", () => {
 
 describe("ORDER BY", () => {
   const titled: Collection = {
-    id: "c_order0000001", name: "t", label: null, description: null, kind: "list", public: true, href: null,
+    id: "c_order0000001", name: "t", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields: [{ name: "title", type: "text" }], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   };
   const NOW = "2026-12-16T00:00:00.000Z";
@@ -352,7 +352,7 @@ describe("ORDER BY", () => {
 
 describe("limit up to the plan's list max", () => {
   const c: Collection = {
-    id: "c_limit0000001", name: "t", label: null, description: null, kind: "list", public: true, href: null,
+    id: "c_limit0000001", name: "t", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields: [{ name: "title", type: "text" }, { name: "body", type: "markdown" }, { name: "ref", type: "reference", collection: "t" }],
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   };
@@ -427,7 +427,7 @@ describe("indexableField", () => {
 describe("an eq filter on an indexed field pins its index", () => {
   const NOW = "2026-12-16T00:00:00.000Z";
   const collection = (fields: FieldDef[]): Collection => ({
-    id: "c_pin000000001", name: "p", label: null, description: null, kind: "list", public: true, href: null,
+    id: "c_pin000000001", name: "p", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   });
   const indexed = collection([
@@ -548,7 +548,7 @@ describe("listWhere", () => {
   const NOW = "2026-12-16T00:00:00.000Z";
   const CID = "c_where0000001";
   const c: Collection = {
-    id: CID, name: "w", label: null, description: null, kind: "list", public: true, href: null,
+    id: CID, name: "w", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
     fields: [{ name: "group", type: "text", index: true }, { name: "code", type: "text" }],
     createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
   };

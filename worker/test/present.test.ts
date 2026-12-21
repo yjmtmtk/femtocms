@@ -17,7 +17,7 @@ const pub = () => createCtx(env, "https://cms.test", "public");
 const reader = () => userCtx("reader", "u_site", "site");
 
 const news: Collection = {
-  id: "c_000000000001", name: "news", label: null, description: null, kind: "list", public: true, href: null,
+  id: "c_000000000001", name: "news", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
   fields: [{ name: "title", type: "text" }, { name: "body", type: "markdown" }],
   createdAt: "t", updatedAt: "t",
 };

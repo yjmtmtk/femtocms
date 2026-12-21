@@ -440,7 +440,7 @@ async function saveRow(
   if (results[write]!.meta.changes === 0) throw w.row ? changedWhileSaving() : uniqueTakenWhileSaving();
   const warnings = [
     ...(opts?.warnings ?? []),
-    ...(w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : []),
+    ...(c.public && w.checked && w.refs && w.change.status === "published" ? draftRefWarnings(w.refs, w.checked, w.at, w.id) : []),
   ];
   return written(savedRecord(results.at(-1)!), c, w.checked ?? readLookups(results.slice(-1 - lookups.length, -1)), warnings);
 }

@@ -82,7 +82,7 @@ function linkSeconds(expires: unknown): number {
 export async function createMediaLink(ctx: Ctx, id: string, expires?: unknown): Promise<{ id: string; url: string; expiresAt: string }> {
   assertStaff(ctx);
   const row = await findOpenMedia(ctx, id);
-  if (!row) throw mediaNotFound(id);
+  if (!row) throw mediaNotFound(ctx, id);
   if (row.collection === null) {
     throw new FemtoError("bad_request", `Media "${id}" is public: its url never ends`, {
       hint: "Use its url as it is (see media list, or list_media over MCP); links that end are for private files.",

@@ -147,8 +147,14 @@ export async function redeemInvitation(
     }
     throw err;
   }
-  const mcpRefused = opts?.mcp ? mcpRefusal(topRole(JSON.parse(row.roles) as RoleTable)) : null;
-  if (mcpRefused !== null) throw new FemtoError("forbidden", mcpRefused);
+  const role = topRole(JSON.parse(row.roles) as RoleTable);
+  const mcpRefused = opts?.mcp ? mcpRefusal(role) : null;
+  if (mcpRefused !== null) {
+    // A reader's ticket is good for the terminal and the HTTP API, and is not burned here.
+    throw new FemtoError("forbidden", mcpRefused, role === "reader"
+      ? { hint: `Exchange it in a terminal (npx femtocms login --url ${ctx.origin} --key <invitation>) or with POST /api/keys/redeem.` }
+      : undefined);
+  }
   const key = generateKey();
   const now = ctx.now().toISOString();
   const [res] = await ctx.db.batch([

@@ -21,7 +21,7 @@ const STAFF_MESSAGE = "This operation requires the contributor, editor, manager 
 const staffHint = (role: Role): string =>
   role === "submitter"
     ? "A submitter key can only create drafts in its collections (POST /api/<collection>)."
-    : "A reader can only read published entries. Ask an admin to do this, or to change your role.";
+    : "A reader can only read published entries. Ask a contributor or editor there to do this, or whoever manages you (a manager or admin, or the delegate who invited you) to change your roles.";
 
 /** Contributor, editor, manager or admin (in some collection: the strongest role): drafts, revisions, the trash list, media list and preview URLs. */
 export function assertStaff(ctx: Ctx): void {

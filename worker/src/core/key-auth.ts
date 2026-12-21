@@ -26,7 +26,9 @@ const ticketNotKey = (): FemtoError =>
 
 /** The answer to a key whose expiry has passed (a key that cannot be used any more, but did exist: unlike invalidKey it says so). */
 export const keyExpired = (): FemtoError =>
-  new FemtoError("key_expired", "This API key has expired", { hint: "Ask a manager or admin for a new key." });
+  new FemtoError("key_expired", "This API key has expired", {
+    hint: "Ask whoever invited you or gave you this key for a new invitation: the delegate who invited you, a manager or an admin.",
+  });
 
 /** The answer to a key used from a place its rule does not allow: only the kinds and the caller's own IP and host, never an allowed value. */
 const keyWhere = (rule: WhereRule, from: From): FemtoError =>

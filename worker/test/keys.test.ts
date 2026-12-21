@@ -801,7 +801,7 @@ describe("key expiry", () => {
     expect(await callerAt("2026-12-10T23:59:59.999Z")).toMatchObject({ keyId: k.info.id });
     for (const at of ["2026-12-11T00:00:00.000Z", "2026-12-12T00:00:00.000Z"]) {
       await expect(callerAt(at)).rejects.toMatchObject({
-        code: "key_expired", status: 401, message: "This API key has expired", hint: "Ask a manager or admin for a new key.",
+        code: "key_expired", status: 401, message: "This API key has expired", hint: "Ask whoever invited you or gave you this key for a new invitation: the delegate who invited you, a manager or an admin.",
       });
     }
   });

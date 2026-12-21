@@ -72,7 +72,7 @@ describe("role-table helpers", () => {
     expect(s.hint).toMatch(/^Your role in "column" is reader\. /);
     // A table of one entry gets the hint as before.
     const r = (() => { try { assertStaffIn(userCtx({ "*": "reader" }, "u", "u"), "column"); } catch (x) { return x as FemtoError; } })()!;
-    expect(r.hint).toBe("A reader can only read published entries. Ask an admin to do this, or to change your role.");
+    expect(r.hint).toBe("A reader can only read published entries. Ask a contributor or editor there to do this, or whoever manages you (a manager or admin, or the delegate who invited you) to change your roles.");
     expect(assertStaffIn(t, "news")).toBe("editor");
   });
 

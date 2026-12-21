@@ -113,7 +113,7 @@ async function writeVersion(
   ]);
   const prev = before.results[0] as MediaRow | undefined;
   const row = inserted.results[0] as VersionRow | undefined;
-  if (!prev) throw mediaNotFound(id);
+  if (!prev) throw mediaNotFound(ctx, id);
   if (!row) {
     // Nothing was written: the version to restore is gone, or the type rule refused the file.
     const nextType = "values" in source

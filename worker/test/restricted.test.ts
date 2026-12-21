@@ -54,7 +54,7 @@ async function childWithTable(root: string, roles: RoleTable): Promise<string> {
 /** /mcp refuses a key whose effective strongest role is reader as it refuses any reader key. */
 const READER_MCP = {
   code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
-  hint: "A reader can only read published entries. Ask an admin to do this, or to change your role.",
+  hint: "A reader can only read published entries. Ask a contributor or editor there to do this, or whoever manages you (a manager or admin, or the delegate who invited you) to change your roles.",
 };
 const keyHint = (own: string, c: string) =>
   `This key's own table (${own}) gives no role in "${c}", though your roles do: use another key, or make a child key whose roles name "${c}".`;

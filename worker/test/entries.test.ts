@@ -1116,6 +1116,19 @@ describe("publishing with references the public cannot see", () => {
     expect((await entryOut(admin(), "notes", n)).warnings).toEqual([notPublic("data.about", s.id, "in a collection that is not public")]);
   });
 
+  it("a collection that is not public never warns: no public page shows its entries; a public one keeps the warning", async () => {
+    await createCollection(admin(), { name: "inside", public: false, fields: [{ name: "about", type: "reference", collection: "facets" }] });
+    const p = await createEntry(admin(), "inside", { data: { about: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "inside", p)).warnings).toBeUndefined();
+    const u = await updateEntry(admin(), "inside", p.id, { data: { about: facet.id } });
+    expect((await entryOut(admin(), "inside", u)).warnings).toBeUndefined();
+    const d = await createEntry(admin(), "inside", { data: { about: facet.id } });
+    expect((await entryOut(admin(), "inside", await publishEntry(admin(), "inside", d.id))).warnings).toBeUndefined();
+    // The same reference from a public collection still warns.
+    const q = await createEntry(admin(), "products", { data: { sku: "A", category: facet.id }, status: "published" });
+    expect((await entryOut(admin(), "products", q)).warnings).toEqual([notPublic("data.category", facet.id, "draft")]);
+  });
+
   it("putSingle of a published single warns", async () => {
     await createCollection(admin(), { name: "home", kind: "single", fields: [{ name: "feature", type: "reference", collection: "facets" }] });
     const h = await putSingle(admin(), "home", { data: { feature: facet.id }, status: "published" });

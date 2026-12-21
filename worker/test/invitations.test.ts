@@ -138,20 +138,17 @@ describe("making an invitation", () => {
     expect((await createKey(owner(), "hana", { invitation: false })).info.invitation).toBeNull();
   });
 
-  it("the owner, a reader and a submitter are refused before anything is written; the owner first", async () => {
+  it("the owner and a submitter are refused before anything is written; the owner first; a reader is invited", async () => {
     await seedUser("u_site", "site", "reader");
     await seedUser("u_form", "form", "submitter", { collections: ["inquiries"] });
     const before = await snapshot();
     expect(await refused(invite("owner"))).toEqual(CANNOT_INVITE_OWNER);
-    expect(await refused(invite("site"))).toEqual({
-      code: "bad_request", message: "site is a reader, and readers cannot use MCP, so there is no handover message",
-      hint: "Use this key on a server and read through the HTTP API.",
-    });
     expect(await refused(invite("form"))).toEqual({
       code: "bad_request", message: "form is a submitter, and submitters cannot use MCP, so there is no handover message",
-      hint: "Use this key on a server and write through the HTTP API.",
+      hint: "A submitter gets a key, not an invitation: femtocms keys create form makes one for the form's server.",
     });
     expect(await snapshot()).toEqual(before);
+    expect((await invite("site")).invitation).toMatch(TICKET_RE);
   });
 
   it("invitation other than true or false is 422 validation_failed on invitation", async () => {
@@ -182,15 +179,13 @@ describe("making an invitation", () => {
     expect(((await own.json()) as Out).error).toMatchObject({ message: "The owner cannot be invited" });
   });
 
-  it("inviteUser makes an invitation (a ticket, no key), and its reader and submitter texts are the shared helper's", async () => {
+  it("inviteUser makes an invitation (a ticket, no key); a manager cannot give a reader's table, an admin invites it", async () => {
     const r = await inviteUser(mgr(), { user: "newbie" });
     expect(r.invitation).toMatch(/^Invitation: +fcmsi_/m);
     expect(r.invitation).not.toMatch(/fcms_[0-9a-zA-Z]{32}/);
     expect(await refused(inviteUser(mgr(), { user: "r", roles: { "*": "reader" } }))).toMatchObject({ code: "forbidden" });
     await seedUser("u_site", "site", "reader");
-    expect(await refused(inviteUser(owner(), { user: "site" }))).toMatchObject({
-      code: "bad_request", message: "site is a reader, and readers cannot use MCP, so there is no handover message",
-    });
+    expect((await inviteUser(owner(), { user: "site" })).invitation).toMatch(/^Invitation: +fcmsi_/m);
   });
 });
 
@@ -540,11 +535,14 @@ describe("redeemInvitation (core)", () => {
     await env.DB.prepare(`UPDATE users SET roles = '{"*":"reader"}' WHERE name = 'hana'`).run();
     await expect(redeemInvitation(publicCtx(), r.invitation, undefined, { mcp: true })).rejects.toMatchObject({
       code: "forbidden", message: "A read key cannot use MCP; use a contributor, editor, manager or admin key.",
+      hint: `Exchange it in a terminal (npx femtocms login --url ${ORIGIN} --key <invitation>) or with POST /api/keys/redeem.`,
     });
     await env.DB.prepare(`UPDATE users SET roles = '{"inquiries":"submitter"}' WHERE name = 'hana'`).run();
-    await expect(redeemInvitation(publicCtx(), r.invitation, undefined, { mcp: true })).rejects.toMatchObject({
+    const submitterRefusal = await redeemInvitation(publicCtx(), r.invitation, undefined, { mcp: true }).catch((e: unknown) => e);
+    expect(submitterRefusal).toMatchObject({
       code: "forbidden", message: "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.",
     });
+    expect((submitterRefusal as { hint?: string }).hint).toBeUndefined();
     expect((await row(r.info.id))!.ticket_until).not.toBeNull();
     // Without mcp the same row can be exchanged.
     expect((await redeemInvitation(publicCtx(), r.invitation)).key).toMatch(KEY_RE);

@@ -486,6 +486,10 @@ describe("batch writes", () => {
     expect(out.warnings).toEqual([
       `items[1] (p-2001): data.maker points at ${draftMaker}, which the public cannot see (draft), so public pages show nothing for it.`,
     ]);
+    // A collection that is not public never warns.
+    await ok(await send(admin, "POST", "/api/collections", { name: "inside", public: false, fields: [{ name: "title", type: "text" }, { name: "maker", type: "reference", collection: "makers" }] }));
+    const quiet = await ok(await send(admin, "POST", "/api/inside/batch", { items: [{ slug: "i-1", create: true, data: { title: "1", maker: draftMaker }, status: "published" }] }));
+    expect(quiet.warnings).toEqual([]);
     const missing = (await json(await batch(admin, [{ slug: "p-3", create: true, data: { title: "3", maker: "e_000000000000" } }]))).error;
     expect(missing.items[0].issues[0]).toMatchObject({ path: "data.maker", message: "referenced entry not found (missing or in trash)" });
     // A reference to an entry the same batch publishes does not warn.

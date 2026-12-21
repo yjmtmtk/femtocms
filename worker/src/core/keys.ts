@@ -186,17 +186,11 @@ export function checkedKeyLabel(label: unknown): string | null {
   return checked.label;
 }
 
-/** What an invitation can be made for: a person who can use MCP (a table whose strongest role is staff). A reader or a submitter has no handover message. */
+/** What an invitation can be made for: anyone but a submitter, who gets a key (a reader's note has no MCP line). */
 export function assertInvitable(name: string, roles: RoleTable): void {
-  const role = topRole(roles);
-  if (role === "reader") {
-    throw new FemtoError("bad_request", `${name} is a reader, and readers cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and read through the HTTP API.",
-    });
-  }
-  if (role === "submitter") {
+  if (topRole(roles) === "submitter") {
     throw new FemtoError("bad_request", `${name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and write through the HTTP API.",
+      hint: `A submitter gets a key, not an invitation: femtocms keys create ${cliArg(name)} makes one for the form's server.`,
     });
   }
 }

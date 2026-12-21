@@ -1,7 +1,7 @@
 // `keys`: create (a key, a child key or an invitation), update, list, revoke and rotate API keys.
 import type { Command } from "commander";
 import { ApiError, type FemtoClient } from "../client";
-import { KEY_ROLES_HINT, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
+import { KEY_ROLES_HINT, cliArg, noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { loadConfig, saveConfig } from "../config";
 import { humanList, print } from "../output";
 import { clientFor, collect, connectionFor, guarded, isJson, messageOption, rolesOf } from "./shared";
@@ -147,14 +147,9 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
     throw new Error(`User "${user}" was added while this ran, so its invitation was revoked at once. Run this again`);
   }
   const top = topRole(rolesOf(found));
-  if (top === "reader") {
-    throw new ApiError(400, "bad_request", `${found.name} is a reader, and readers cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and read through the HTTP API.",
-    });
-  }
   if (top === "submitter") {
     throw new ApiError(400, "bad_request", `${found.name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
-      hint: "Use this key on a server and write through the HTTP API.",
+      hint: `A submitter gets a key, not an invitation: femtocms keys create ${cliArg(found.name)} makes one for the form's server.`,
     });
   }
 
@@ -256,7 +251,7 @@ export function registerKeys(program: Command): void {
     .option("--limit <n/per>", "At most n writes per minute, hour, day, month or year (UTC), such as 5/minute. Repeat for up to three. A submitter's key gets 5/minute and 100/day when none is given", collect)
     .option("--ip <range>", IP_HELP, collect)
     .option("--host <name>", HOST_HELP, collect)
-    .option("--roles <table>", "With --child: fewer rights for the child key, such as reader, or news=contributor,payroll=visitor; never wider than yours")
+    .option("--roles <table>", "With --child: fewer rights for the child key, such as reader, or reader,payroll=visitor; never wider than yours")
     .action(
       guarded(async (user: string | undefined, o: KeysCreateOpts, cmd: Command) => {
         print(await keysCreate(clientFor(cmd), user, o), {

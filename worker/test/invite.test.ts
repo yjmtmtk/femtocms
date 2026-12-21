@@ -30,13 +30,9 @@ const cannotGive = (role: string) => ({
   code: "forbidden", message: `A manager cannot give the ${role} role`,
   hint: "A manager gives the manager role, or tables with at least one contributor or editor entry and otherwise reader or visitor entries. Ask the site's administrator for anything else.",
 });
-const isReader = (name: string) => ({
-  code: "bad_request", message: `${name} is a reader, and readers cannot use MCP, so there is no handover message`,
-  hint: "Use this key on a server and read through the HTTP API.",
-});
 const isSubmitter = (name: string) => ({
   code: "bad_request", message: `${name} is a submitter, and submitters cannot use MCP, so there is no handover message`,
-  hint: "Use this key on a server and write through the HTTP API.",
+  hint: `A submitter gets a key, not an invitation: femtocms keys create ${name} makes one for the form's server.`,
 });
 
 const activeKeys = async (userId: string) =>
@@ -200,9 +196,7 @@ describe("inviteUser", () => {
       [mgr(), { user: "oldadm" }, ADMIN_TARGET],
       [mgr(), { user: "web" }, READER_TARGET],
       [mgr(), { user: "web", roles: { "*": "editor" }, replace: true }, READER_TARGET],
-      [admin(), { user: "svc", roles: { "*": "reader" } }, isReader("svc")],
       [admin(), { user: "svc", roles: { news: "reader", "*": "visitor" } }, { code: "validation_failed" }],
-      [admin(), { user: "web" }, isReader("web")],
       [admin(), { user: "form", roles: { inquiries: "submitter" } }, isSubmitter("form")],
       [mgr(), { user: "newbie", label: "x".repeat(65) }, { code: "validation_failed" }],
       [mgr(), { user: 7 }, { code: "validation_failed" }],
@@ -212,5 +206,58 @@ describe("inviteUser", () => {
       expect(await snapshot(), JSON.stringify(input)).toEqual(before);
     }
     expect(await findUser(admin(), "oldadm")).toMatchObject({ roles: { "*": "admin" }, removedAt: expect.any(String) });
+  });
+});
+
+describe("reader invitations (0.37.0)", () => {
+  beforeEach(async () => {
+    await seedUser("u_owner", "owner", "admin");
+    await seedUser("u_mia", "mia", "manager");
+  });
+
+  it("an admin invites a table of readers only: the note has no MCP line and the reader line, and the ticket is exchanged", async () => {
+    const r = await inviteUser(admin(), { user: "audit", roles: { "*": "reader" } });
+    expect(r.user).toMatchObject({ name: "audit", roles: { "*": "reader" } });
+    const lines = r.invitation.split("\n");
+    expect(lines.some((l) => l.includes("MCP connector") || l.includes("/mcp"))).toBe(false);
+    expect(lines).toContain("Readers read published entries, in collections that are not public too, through the CLI or the HTTP API; a read key cannot use MCP.");
+    expect(lines.some((l) => l.startsWith("  - a terminal: npx femtocms login"))).toBe(true);
+    expect(lines.some((l) => l.startsWith("  - an app or a script: POST"))).toBe(true);
+    expect(r.invitation).toBe(handoverMessage({
+      siteName: env.SITE_NAME, url: ORIGIN, invitation: ticketOf(r.invitation), until: await untilOf(r.keyId), userName: "audit", roles: { "*": "reader" }, version: VERSION,
+    }));
+    const key = await exchange(r.invitation);
+    expect(await resolveCaller(env, `Bearer ${key}`)).toMatchObject({ role: "reader", user: { id: r.user.id, name: "audit" } });
+  });
+
+  it("createKey with invitation makes a ticket for an existing reader user, and re-inviting keeps the table", async () => {
+    await seedUser("u_web", "web", "reader");
+    const made = await createKey(admin(), "web", { invitation: true });
+    expect(made.invitation).toMatch(/^fcmsi_/);
+    const again = await inviteUser(admin(), { user: "web" });
+    expect(again.user.roles).toEqual({ "*": "reader" });
+    expect(again.invitation).not.toContain("MCP connector");
+  });
+
+  it("a manager and a delegate are still refused by reach", async () => {
+    await seedUser("u_web", "web", "reader");
+    await createKey(admin(), "web");
+    await expect(inviteUser(mgr(), { user: "newbie", roles: { "*": "reader" } })).rejects.toMatchObject(cannotGive("reader"));
+    await expect(inviteUser(mgr(), { user: "web" })).rejects.toMatchObject(READER_TARGET);
+    const delegate = userCtx("editor", "u_del", "del", null, { canInvite: true });
+    await seedUser("u_del", "del", "editor", { canInvite: true });
+    await expect(inviteUser(delegate, { user: "newbie", roles: { "*": "reader" } })).rejects.toMatchObject({
+      code: "forbidden", message: "You can give only reader, contributor and editor, with at least one contributor or editor",
+    });
+    await expect(inviteUser(delegate, { user: "web" })).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining("You manage only the users") });
+  });
+
+  it("a submitter is refused with the new hint, naming the user as the CLI would write it", async () => {
+    await seedUser("u_form", "form", "submitter", { collections: ["inquiries"] });
+    await seedUser("u_site", "Site form", { inquiries: "submitter" });
+    await expect(inviteUser(admin(), { user: "form" })).rejects.toMatchObject(isSubmitter("form"));
+    await expect(inviteUser(admin(), { user: "Site form" })).rejects.toMatchObject({
+      code: "bad_request", hint: `A submitter gets a key, not an invitation: femtocms keys create "Site form" makes one for the form's server.`,
+    });
   });
 });

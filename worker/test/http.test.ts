@@ -821,7 +821,7 @@ describe("me, users and keys", () => {
     await env.DB.prepare("UPDATE keys SET expires_at = ? WHERE user_id = 'u_new'").bind("2999-01-01T00:00:00.000Z").run();
     const res = await api("GET", "/api/me", { key: expired });
     expect([res.status, (await json(res)).error]).toEqual([
-      401, { code: "key_expired", message: "This API key has expired", hint: "Ask a manager or admin for a new key." },
+      401, { code: "key_expired", message: "This API key has expired", hint: "Ask whoever invited you or gave you this key for a new invitation: the delegate who invited you, a manager or an admin." },
     ]);
     expect((await api("GET", "/api/me", { key: later })).status).toBe(200);
     expect((await json(await api("GET", "/api/me", { key: later }))).user).toEqual({ id: "u_new", name: "new", roles: { "*": "editor" }, canInvite: false, role: "editor" });

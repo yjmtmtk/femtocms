@@ -417,21 +417,24 @@ describe("authorize POST: a pasted invitation", () => {
     expect(html).not.toContain("<b>App");
   });
 
-  it("a reader's or a submitter's ticket is refused before the exchange: the ticket stays pending", async () => {
+  it("a reader's or a submitter's ticket is refused before the exchange: the ticket stays pending; a reader's gets the hint", async () => {
     mockCimd();
     const { challenge } = await pkce();
-    for (const [role, text] of [
-      ["reader", "A read key cannot use MCP; use a contributor, editor, manager or admin key."],
-      ["submitter", "A submitter key cannot use MCP; use a contributor, editor, manager or admin key."],
+    const readerHint =
+      "Exchange it in a terminal (npx femtocms login --url https://cms.test --key &lt;invitation&gt;) or with POST /api/keys/redeem.";
+    for (const [role, text, hint] of [
+      ["reader", "A read key cannot use MCP; use a contributor, editor, manager or admin key.", readerHint],
+      ["submitter", "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.", null],
     ] as const) {
-      // Readers and submitters cannot be invited, but a role can change after the invitation was made.
+      // A reader can be invited since 0.37.0; a submitter cannot, but a role can change after the invitation was made.
       const inv = await invitation("editor", `w_${role}`);
       const roles = role === "submitter" ? { inquiries: "submitter" } : { "*": role };
       await env.DB.prepare("UPDATE users SET roles = ? WHERE id = ?").bind(JSON.stringify(roles), `u_w_${role}`).run();
       const res = await authorizePost(request(challenge), { key: inv.invitation, action: "connect" });
       expect(res.status).toBe(400);
       const html = await res.text();
-      expect(html).toContain(text);
+      expect(html).toContain(hint === null ? text : `${text} ${hint}`);
+      if (hint === null) expect(html).not.toContain("Exchange it in a terminal");
       expect(html).not.toContain(inv.invitation);
       expect((await env.DB.prepare("SELECT ticket_until FROM keys WHERE id = ?").bind(inv.info.id).first<{ ticket_until: string | null }>())!.ticket_until).not.toBeNull();
     }

@@ -169,6 +169,14 @@ const mentionedNowhere = (ids: string[]) =>
   `AND NOT EXISTS (SELECT 1 FROM entry_revisions r WHERE ${mentionsAnyMedia(ids, "r.data")}) ` +
   `AND NOT EXISTS (SELECT 1 FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")})`;
 
+/** True when no live entry (of a live collection) and no field default mentions any of these ids: only revisions and trashed entries do. Read only to word a refusal. */
+async function onlyOldMentions(ctx: Ctx, ids: string[]): Promise<boolean> {
+  const live = await ctx.db.prepare(
+    `SELECT 1 ${inUseFrom(ids)} UNION ALL SELECT 1 FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")} LIMIT 1`,
+  ).first();
+  return live === null;
+}
+
 /**
  * Deletes media for good, skipping the trash: only the media's uploader may, for any role, and only while no entry
  * (live or in the trash), kept revision or field default mentions it, so nothing can need it back. All or nothing.
@@ -220,7 +228,9 @@ export async function deleteMediaForGood(ctx: Ctx, ids: unknown): Promise<{ dele
     throw new FemtoError("conflict",
       `${used.length} of ${unique.length} media ${used.length === 1 ? "is" : "are"} still mentioned by an entry, a trashed entry, a revision or a field default, so nothing was deleted`, {
         issues: used.flatMap((id) => uses.get(id)!.map((name) => ({ path: `ids[${given.indexOf(id)}]`, message: `mentioned by ${name}`, received: id }))),
-        hint: "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.",
+        hint: await onlyOldMentions(ctx, used)
+          ? "Only revisions or trashed entries still mention it, and you cannot remove those: move it to the trash instead (femtocms media delete <id>, delete_media over MCP); it is deleted for good when a manager or admin empties the trash."
+          : "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.",
       });
   }
 

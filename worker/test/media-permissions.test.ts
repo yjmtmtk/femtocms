@@ -224,6 +224,29 @@ describe("delete for good", () => {
     for (const id of ids) expect(await mediaRow(id)).not.toBeNull();
   });
 
+  it("when only revisions or trashed entries mention the file, the refusal says to move it to the trash; mixed mentions keep the old hint", async () => {
+    const OLD_ONLY =
+      "Only revisions or trashed entries still mention it, and you cannot remove those: move it to the trash instead (femtocms media delete <id>, delete_media over MCP); it is deleted for good when a manager or admin empties the trash.";
+    const MIXED =
+      "Remove them from those entries first, and ask an admin to change a field default that names them; a trashed entry goes when a manager or admin empties the trash, and a revision when its entry is deleted for good.";
+    const [inTrashed, inRevision, live, free] = [await upload(taro()), await upload(taro()), await upload(taro()), await upload(taro())];
+    const t = await createEntry(taro(), "products", { data: { photo: inTrashed } });
+    await trashEntry(taro(), "products", t.id);
+    const r = await createEntry(taro(), "products", { data: { photo: inRevision } });
+    await updateEntry(taro(), "products", r.id, { data: { photo: null } });
+    await createEntry(taro(), "products", { data: { photo: live }, slug: "live" });
+
+    for (const ids of [[inTrashed], [inRevision], [inTrashed, inRevision, free]]) {
+      await expect(deleteMediaForGood(taro(), ids), ids.join()).rejects.toMatchObject({ code: "conflict", hint: OLD_ONLY });
+    }
+    for (const ids of [[live], [inTrashed, live], [inRevision, live, free]]) {
+      await expect(deleteMediaForGood(taro(), ids), ids.join()).rejects.toMatchObject({ code: "conflict", hint: MIXED });
+    }
+    // A field default is not an old mention either.
+    await createCollection(admin(), { name: "banners", fields: [{ name: "pic", type: "image", default: inTrashed }] });
+    await expect(deleteMediaForGood(taro(), [inTrashed])).rejects.toMatchObject({ code: "conflict", hint: MIXED });
+  });
+
   it("refuses someone else's media and media with no uploader, for an admin too; nothing goes", async () => {
     const [own, theirs, nobody] = [await upload(owner()), await upload(hanako()), await upload(admin())];
     await expect(deleteMediaForGood(owner(), [own, theirs, nobody])).rejects.toMatchObject({

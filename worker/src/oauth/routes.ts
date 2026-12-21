@@ -169,7 +169,7 @@ oauthApp.post("/oauth/authorize", async (c) => {
       return page(renderKeyPage({ siteName: c.env.SITE_NAME, clientName: req.clientName, userName: info.user.name, key, hidden: req.hidden }), 200);
     } catch (err) {
       const text = err instanceof FemtoError ? INVITATION_REFUSALS[err.code] : undefined;
-      if (err instanceof FemtoError && text !== undefined) return consentPage(c, req, text ?? err.message);
+      if (err instanceof FemtoError && text !== undefined) return consentPage(c, req, text ?? (err.hint ? `${err.message} ${err.hint}` : err.message));
       throw err;
     }
   }

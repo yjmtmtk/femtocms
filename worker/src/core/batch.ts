@@ -423,7 +423,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     }
   }
 
-  return { items: answer, warnings: batchWarnings(planned.map((s) => writes.get(s.index)!), planned.map((s) => s.index), lookups, ctx) };
+  return { items: answer, warnings: batchWarnings(c, planned.map((s) => writes.get(s.index)!), planned.map((s) => s.index), lookups, ctx) };
 }
 
 /** Added to the hint of a busy write batch: resending is safe because every item names its entry. */
@@ -481,7 +481,9 @@ async function writeFailure(ctx: Ctx, e: unknown, writes: { index: number; w: Pl
  * Draft-reference warnings against the state after the batch: an entry the batch publishes or unpublishes is looked at
  * with its new status and dates. Each text names the item.
  */
-function batchWarnings(writes: PlannedWrite[], indexes: number[], lookups: RefLookups, ctx: Ctx): string[] {
+function batchWarnings(c: Collection, writes: PlannedWrite[], indexes: number[], lookups: RefLookups, ctx: Ctx): string[] {
+  // No public page shows an entry of a collection that is not public, so nothing there is a page that shows too little.
+  if (!c.public) return [];
   const after = new Map(lookups.entries);
   for (const w of writes) {
     const e = after.get(w.id);

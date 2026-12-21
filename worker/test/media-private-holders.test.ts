@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createCollection, updateCollection } from "../src/core/collections";
 import { createEntry, unpublishEntry, updateEntry } from "../src/core/entries";
 import { bootstrapSql } from "../src/core/key-format";
+import { hiddenMedia } from "../src/core/media-access";
 import { createPreviewUrl } from "../src/core/preview";
 import { trashEntry } from "../src/core/trash";
 import { app } from "../src/index";
@@ -190,6 +191,7 @@ describe("private files open for those who read an entry holding them", { timeou
 // may open it (a submitter: only its own uploads). Ids the stored data already held, and ids a field default names, stay.
 const NOT_FOUND = "media not found (missing, in the trash, private to another collection, or a file you may not open)";
 const EXPECTED = "a public media id, or one private to this collection";
+const MISSING = "m_000000000000";
 
 /**
  * `minutes` (private: `title` text, `file` file, `files` file multiple, `body` markdown) and the single `memo` (private:
@@ -238,7 +240,7 @@ describe("a write adds a private file only if the writer may open it", { timeout
   it("a contributor cannot put another's private file id into its own draft", async () => {
     const { keys, f } = await writeSite();
     const forms: [Record<string, unknown>, string][] = [
-      [{ file: f.fOwn }, "data.file"], [{ files: [f.fC1, f.fOwn] }, "data.files"], [{ body: link(f.fOwn) }, "data.body"],
+      [{ file: f.fOwn }, "data.file"], [{ files: [f.fC1, f.fOwn] }, "data.files[1]"], [{ body: link(f.fOwn) }, "data.body"],
     ];
     const own = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "mine" } } }))).id;
     for (const [data, path] of forms) {
@@ -249,11 +251,8 @@ describe("a write adds a private file only if the writer may open it", { timeout
         key: keys.c1, body: { items: [{ slug: "a", create: true, data: { title: "ok" } }, { slug: "b", create: true, data }, { id: own, data }] },
       }))).toEqual([[`items[1].${path}`, NOT_FOUND, f.fOwn], [`items[2].${path}`, NOT_FOUND, f.fOwn]]);
     }
-    // The issue is the one a missing id gets.
     const res = await api("POST", "/api/minutes", { key: keys.c1, body: { data: { file: f.fOwn } } });
     expect((await json(res)).error.issues).toEqual([{ path: "data.file", message: NOT_FOUND, expected: EXPECTED, received: f.fOwn }]);
-    const missing = await api("POST", "/api/minutes", { key: keys.c1, body: { data: { file: "m_000000000000" } } });
-    expect((await json(missing)).error.issues).toEqual([{ path: "data.file", message: NOT_FOUND, expected: EXPECTED, received: "m_000000000000" }]);
     // PUT on a single: creating it, then changing it.
     expect(await issuesOf(await api("PUT", "/api/memo", { key: keys.c1, body: { data: { file: f.mOwn } } }))).toEqual([["data.file", NOT_FOUND, f.mOwn]]);
     await created(await api("PUT", "/api/memo", { key: keys.c1, body: { data: {} } }));
@@ -270,6 +269,48 @@ describe("a write adds a private file only if the writer may open it", { timeout
     expect((await fileOf(keys.c1, ok)).id).toBe(f.fC1);
     // The editor may restore it.
     await created(await api("POST", `/api/minutes/${own}/revisions/${rev!.id}/restore`, { key: keys.ed }));
+  });
+
+  it("the whole answer is the one a missing id gets: create, a list item, batch and restore", async () => {
+    const { keys, f } = await writeSite();
+    /** The error body of `send(id)`, the id written as <id>. */
+    const body = async (res: Response, id: string) => {
+      expect(res.status).toBe(422);
+      return JSON.stringify((await json(res)).error).replaceAll(id, "<id>");
+    };
+    const same = async (send: (id: string) => Promise<Response>) =>
+      expect(await body(await send(f.fOwn), f.fOwn)).toBe(await body(await send(MISSING), MISSING));
+    await same((id) => api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "x", file: id } } }));
+    await same((id) => api("POST", "/api/minutes", { key: keys.c1, body: { data: { files: [f.fC1, id] } } }));
+    const own = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "mine" } } }))).id;
+    await same((id) => api("POST", "/api/minutes/batch", {
+      key: keys.c1, body: { items: [{ id: own, data: { title: "ok" } }, { slug: "b", create: true, data: { files: [id] } }] },
+    }));
+    // Restore: a revision holding fOwn, and one holding a file now in the trash (missing for everyone).
+    const gone = await uploadAs("u_owner", { private: "minutes", bytes: PDF, filename: "gone.pdf" });
+    const revOf = async (id: string) => {
+      await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.ed, body: { data: { file: id } } }));
+      await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.ed, body: { data: { file: null } } }));
+      return (await env.DB.prepare("SELECT id FROM entry_revisions WHERE entry_id = ? AND instr(data, ?) > 0").bind(own, id).first<{ id: string }>())!.id;
+    };
+    const revs = { [f.fOwn]: await revOf(f.fOwn), [gone]: await revOf(gone) };
+    await env.DB.prepare("UPDATE media SET deleted_at = ? WHERE id = ?").bind(new Date().toISOString(), gone).run();
+    const restore = (id: string) => api("POST", `/api/minutes/${own}/revisions/${revs[id]}/restore`, { key: keys.c1 });
+    const hidden = await body(await restore(f.fOwn), f.fOwn);
+    expect(hidden).toBe(await body(await restore(gone), gone));
+    expect(JSON.parse(hidden).hint).toContain("The revision uses media or entries that are missing");
+  });
+
+  it("a private file with no uploader on record is not added by a contributor, and still opens only for an editor", async () => {
+    const { keys } = await writeSite();
+    const orphan = await uploadAs("u_owner", { private: "minutes", bytes: PDF, filename: "orphan.pdf" });
+    await env.DB.prepare("UPDATE media SET created_by = NULL WHERE id = ?").bind(orphan).run();
+    const own = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "mine" } } }))).id;
+    expect(await issuesOf(await api("PATCH", `/api/minutes/${own}`, { key: keys.c1, body: { data: { file: orphan } } })))
+      .toEqual([["data.file", NOT_FOUND, orphan]]);
+    expect(await hiddenMedia(c1(), [orphan])).toEqual(new Set([orphan]));
+    expect(await served(keys.c1, [orphan])).toEqual([]);
+    expect(await served(keys.ed, [orphan])).toEqual([orphan]);
   });
 
   it("an id already stored is kept on update", async () => {

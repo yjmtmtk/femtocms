@@ -5,10 +5,10 @@ import { collectionFrom, collectionStatement, definitionGuardOf } from "./collec
 import type { Ctx } from "./context";
 import { d1ErrorText } from "./d1";
 import { canRead, slugHint, slugTaken, draftRefWarnings, entryActivity, readFacts, type EntryRow } from "./entries";
-import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
+import { collectionNotFound, entryNotFound, FemtoError, invalid, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
-import { assertAddableMedia, mediaOfCollectionSql } from "./media-access";
+import { addedMediaIssues, mediaOfCollectionSql } from "./media-access";
 import { pruneStatement, sameContent } from "./revisions";
 import { foundBy } from "./role-table";
 import type { Collection, Status } from "./types";
@@ -366,6 +366,17 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     writes.set(s.index, done);
   }
 
+  // The files private to the collection that the items add, all in one check (no query when none is added): an item
+  // adding one its writer may not open fails as with a missing file.
+  const ready = planned.filter((s) => writes.has(s.index));
+  const adds = await addedMediaIssues(ctx, c, ready.map((s) => {
+    const w = writes.get(s.index)!;
+    return { before: w.row && storedData(w.row), after: w.change.data };
+  }));
+  ready.forEach((s, n) => {
+    if (adds[n]!.length) errors.set(s.index, invalid(adds[n]!));
+  });
+
   if (errors.size) {
     const failed = [...errors.entries()].sort(([a], [b]) => a - b).map(([i, e]) => itemError(i, e));
     throw new FemtoError("validation_failed", `${failed.length} of ${items.length} items cannot be saved, so nothing was saved`, {
@@ -376,12 +387,6 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
       items: failed,
     });
   }
-
-  // The files private to the collection that the items add, all in one check (no query when none is added).
-  await assertAddableMedia(ctx, c, planned.map((s) => {
-    const w = writes.get(s.index)!;
-    return { before: w.row && storedData(w.row), after: w.change.data, path: `items[${s.index}].` };
-  }));
 
   // Round trip 3: one write batch, in item order; unchanged items write nothing.
   const answer: BatchResult["items"] = [];

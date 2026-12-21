@@ -10,6 +10,7 @@ import type { MediaRow } from "./media";
 import { collectionsSql, foundBy, roleIn } from "./role-table";
 import { canPublish } from "./roles";
 import type { Collection, FieldDef } from "./types";
+import { validateData } from "./validate";
 
 export const NO_COLLECTION = (name: string) => `There is no collection "${name}"`;
 export const PUBLIC_COLLECTION = (name: string) => `Collection "${name}" is public, so it cannot own private files`;
@@ -67,7 +68,14 @@ const heldBy = (a: string, readable: string) =>
   `AND e.deleted_at IS NULL AND instr(e.data, ${a}.id) > 0 AND ${readable})`;
 
 /**
- * The media rows (alias `alias`, default `m`) the caller may open. Never reads the database. The bands come from the
+ * The file was uploaded by the bound user: false, never NULL, for a file of no uploader (a user-less upload, an import, a
+ * row from before 0.11.0) or a caller without a user, so the whole condition stays true or false and `NOT` of it holds.
+ */
+const uploadedBy = (a: string) => `IFNULL(${a}.created_by = ?, 0)`;
+
+/**
+ * The media rows (alias `alias`, default `m`) the caller may open: a condition that is always true or false (never NULL),
+ * so `NOT` of it is the files the caller may not open. Never reads the database. The bands come from the
  * effective table: editor or above opens every file of the collection; a contributor its uploads and the files of published
  * entries and of its own drafts; a reader its uploads and the files of live published entries. `min: "editor"` (prune)
  * keeps only the editor band, so a downward entry (`payroll: reader`) keeps those files out of what it moves. `held`: ids
@@ -90,7 +98,7 @@ export function mediaOpenSql(
       const own = liveCollections(a, [contributor, notIn(editor)]);
       if (own) {
         push({
-          sql: `(${own.sql} AND (${a}.created_by = ? OR ${heldBy(a, "(e.status = 'published' OR e.created_by = ?)")}))`,
+          sql: `(${own.sql} AND (${uploadedBy(a)} OR ${heldBy(a, "(e.status = 'published' OR e.created_by = ?)")}))`,
           binds: [...own.binds, me, me],
         });
       }
@@ -98,7 +106,7 @@ export function mediaOpenSql(
       if (read) {
         const now = ctx.now().toISOString();
         const live = "e.status = 'published' AND e.published_at <= ? AND (e.unpublish_at IS NULL OR e.unpublish_at > ?)";
-        push({ sql: `(${read.sql} AND (${a}.created_by = ? OR ${heldBy(a, live)}))`, binds: [...read.binds, me, now, now] });
+        push({ sql: `(${read.sql} AND (${uploadedBy(a)} OR ${heldBy(a, live)}))`, binds: [...read.binds, me, now, now] });
       }
     }
   }
@@ -136,7 +144,7 @@ export async function hiddenMedia(ctx: Ctx, ids: string[], opts: { collection?: 
   const { results } = await ctx.db
     .prepare(
       `SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?))${scope.length ? " AND m.collection = ?" : ""} ` +
-        `AND NOT (${open.sql}${me !== null ? " OR m.created_by = ?" : ""})`,
+        `AND NOT (${open.sql}${me !== null ? ` OR ${uploadedBy("m")}` : ""})`,
     )
     .bind(JSON.stringify(ids), ...scope, ...open.binds, ...(me !== null ? [me] : [])).all<{ id: string }>();
   return new Set(results.map((r) => r.id));
@@ -146,38 +154,48 @@ export async function hiddenMedia(ctx: Ctx, ids: string[], opts: { collection?: 
 const defaultsOf = (fields: FieldDef[]): unknown[] =>
   fields.flatMap((f) => [...(f.default !== undefined ? [f.default] : []), ...defaultsOf(f.fields ?? [])]);
 
+/** One entry's data before a write (null for a create) and after it. */
+export interface AddedData { before: Record<string, unknown> | null; after: Record<string, unknown> }
+
 /**
- * A write may add a file private to `c` only if the writer may open it (or uploaded it). Each item is one entry's data
- * before (null for a create) and after the write, and `path`, the prefix of its issue paths ("" for a single write,
- * "items[<i>]." in a batch). The ids an item adds are those its data mentions anywhere (MEDIA_ID_IN_TEXT) that its stored
- * data did not and that no field default names (an admin chose those). Nothing to check reads nothing: no added id, a
- * public collection (it owns no private file), or an editor or above in `c` (every file of `c` opens). A hidden id is
- * `validation_failed` on every top-level field that mentions it, with the message of a missing file.
+ * A write may add a file private to `c` only if the writer may open it (or uploaded it). The ids an item adds are those its
+ * data after the write mentions anywhere (MEDIA_ID_IN_TEXT) that its data before did not and that no field default names
+ * (an admin chose those). Nothing to check reads nothing: no added id, a public collection (it owns no private file), or
+ * an editor or above in `c` (every file of `c` opens); else one query for all items. The issues of each item, as a
+ * missing file's (MEDIA_NOT_FOUND): an id in an image or file field at the path refIssues gives a missing id there
+ * (`data.files[1]`), an id in text (a Markdown link) at its top-level field.
  */
-export async function assertAddableMedia(
-  ctx: Ctx, c: Collection, items: { before: Record<string, unknown> | null; after: Record<string, unknown>; path: string }[],
-): Promise<void> {
-  if (c.public || canPublish(roleIn(ctx, c.name))) return;
+export async function addedMediaIssues(ctx: Ctx, c: Collection, items: AddedData[]): Promise<Issue[][]> {
+  const none = items.map((): Issue[] => []);
+  if (c.public || canPublish(roleIn(ctx, c.name))) return none;
   const exempt = idsIn(JSON.stringify(defaultsOf(c.fields)));
   const added = items.map((it) => {
     const before = it.before ? idsIn(JSON.stringify(it.before)) : new Set<string>();
     return [...idsIn(JSON.stringify(it.after))].filter((id) => !before.has(id) && !exempt.has(id));
   });
   const ids = [...new Set(added.flat())];
-  if (ids.length === 0) return;
+  if (ids.length === 0) return none;
   const hidden = await hiddenMedia(ctx, ids, { collection: c.name, adding: true });
-  if (hidden.size === 0) return;
-  const issues: Issue[] = [];
-  items.forEach((it, i) => {
+  if (hidden.size === 0) return none;
+  return items.map((it, i) => {
     const shut = added[i]!.filter((id) => hidden.has(id));
-    for (const [field, value] of Object.entries(it.after)) {
-      const text = JSON.stringify(value);
-      for (const id of shut) {
-        if (text.includes(id)) {
-          issues.push({ path: `${it.path}data.${field}`, message: MEDIA_NOT_FOUND, expected: "a public media id, or one private to this collection", received: id });
-        }
-      }
-    }
+    if (shut.length === 0) return [];
+    // Where the fields hold each id (the data is valid: this only finds the paths).
+    const refs = validateData(c.fields, it.after, { enforceRequired: false, ignoreUnknown: true, applyDefaults: false }).refs.paths.media;
+    const issue = (path: string, id: string): Issue =>
+      ({ path, message: MEDIA_NOT_FOUND, expected: "a public media id, or one private to this collection", received: id });
+    return shut.flatMap((id) => {
+      const at = refs[id] ?? [];
+      const inField = (field: string) => at.some((p) => p === `data.${field}` || p.startsWith(`data.${field}[`) || p.startsWith(`data.${field}.`));
+      const text = Object.entries(it.after)
+        .filter(([field, value]) => !inField(field) && JSON.stringify(value).includes(id)).map(([field]) => `data.${field}`);
+      return [...at, ...text].map((path) => issue(path, id));
+    });
   });
-  throw invalid(issues);
+}
+
+/** addedMediaIssues for writes that fail as one: every issue under its item's `path` prefix ("" for a single write), thrown as `validation_failed`. */
+export async function assertAddableMedia(ctx: Ctx, c: Collection, items: (AddedData & { path: string })[]): Promise<void> {
+  const issues = (await addedMediaIssues(ctx, c, items)).flatMap((list, i) => list.map((x) => ({ ...x, path: `${items[i]!.path}${x.path}` })));
+  if (issues.length) throw invalid(issues);
 }

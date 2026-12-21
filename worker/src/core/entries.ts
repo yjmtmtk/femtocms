@@ -12,7 +12,7 @@ import { newId } from "./ids";
 import {
   loadLookups, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
 } from "./lookups";
-import { assertAddableMedia, mediaOfCollectionSql, mediaOpenSql } from "./media-access";
+import { addedMediaIssues, assertAddableMedia, MEDIA_NOT_FOUND, mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
@@ -535,6 +535,9 @@ export async function putSingle(
   return saveRow(ctx, c, await checkedWrite(ctx, c, startWrite(ctx, c, row, { op: "put", data: input.data, status: input.status }), row));
 }
 
+/** The hint of a revision restore refused for media or entries that are missing (a file the caller may not open included). */
+const REVISION_MISSING_HINT = "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (trash restore <id>, or restore_from_trash over MCP), or pick another revision.";
+
 /**
  * Puts a revision's data, slug and publishedAt (when it has one, together with its unpublishAt) back on the entry. The
  * status stays as it is, but the restored dates come with it, so a future publishedAt hides a published entry again until then. It needs the
@@ -572,8 +575,7 @@ export async function restoreRevision(
   const line = ledgerIssues(c.fields, data);
   if (v.issues.length || line.length || missing.length) {
     const hints = [
-      missing.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
-        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (trash restore <id>, or restore_from_trash over MCP), or pick another revision." : "",
+      missing.some((i) => i.message === MEDIA_NOT_FOUND || i.message.startsWith("referenced entry")) ? REVISION_MISSING_HINT : "",
       missing.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
     ].filter(Boolean);
     throw new FemtoError("validation_failed", "Invalid input", {
@@ -583,7 +585,9 @@ export async function restoreRevision(
   if (window.length) throw invalidWindow(window);
   const taken = uniqueIssues(c, data, unique, holderReadable(ctx, c.name));
   if (taken) throw taken;
-  await assertAddableMedia(ctx, c, [{ before: storedData(row), after: data, path: "" }]);
+  // A file it adds that the caller may not open answers as a missing one, hint included.
+  const [shut] = await addedMediaIssues(ctx, c, [{ before: storedData(row), after: data }]);
+  if (shut!.length) throw new FemtoError("validation_failed", "Invalid input", { issues: shut, hint: REVISION_MISSING_HINT });
   return saveRow(ctx, c, {
     id: row.id, row, refs: v.refs, checked: lookups, at: ctx.now().toISOString(),
     change: { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt },

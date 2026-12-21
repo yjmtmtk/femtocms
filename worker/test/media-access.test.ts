@@ -77,7 +77,7 @@ describe("who may open a file", () => {
     });
     // A reader everywhere: only the reader band (its uploads and the files of live published entries), bound to its id and now.
     const ria = mediaOpenSql(ctxOf("ria"), { alias: "x" });
-    expect(ria.sql.startsWith("(x.collection IS NULL OR (x.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL) AND (x.created_by = ? OR EXISTS")).toBe(true);
+    expect(ria.sql.startsWith("(x.collection IS NULL OR (x.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL) AND (IFNULL(x.created_by = ?, 0) OR EXISTS")).toBe(true);
     expect(ria.sql).toContain("instr(e.data, x.id) > 0");
     expect(ria.binds).toEqual(["u_ria", expect.any(String), expect.any(String)]);
     expect(mediaOfCollectionSql("quotes")).toEqual({ sql: "(m.collection IS NULL OR m.collection = ?)", binds: ["quotes"] });

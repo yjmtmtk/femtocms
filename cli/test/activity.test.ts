@@ -114,12 +114,65 @@ describe("activity command", () => {
     expect(JSON.parse(out.join(""))).toEqual(reply);
   });
 
+  it("activity sends after only when given, and with offset both (the server refuses)", async () => {
+    const s = server(page([]));
+    await activityList(s.client, { after: "12" }, new Date("2026-12-17T00:00:00Z"));
+    expect(s.calls[0]!.query).toEqual({ after: "12" });
+    await activityList(s.client, { after: 0 });
+    expect(s.calls[1]!.query).toEqual({ after: "0" });
+    await activityList(s.client, { after: "12", offset: "5" });
+    expect(s.calls[2]!.query).toEqual({ after: "12", offset: "5" });
+    await activityList(s.client, {});
+    expect(s.calls[3]!.query).toEqual({});
+
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("activity", "--after", "12", "--limit", "5");
+    expect(s.calls[4]!.query).toEqual({ after: "12", limit: "5" });
+  });
+
+  it("after mode: rows as given, then Next: --after <id>; (none) keeps your place; --json as is", async () => {
+    const afterPage = (items: unknown[], nextAfter: number, hasMore: boolean) => ({ items, limit: 50, after: 12, nextAfter, hasMore });
+    const two = [row({ id: 13, action: "entry.create" }), row({ id: 40, action: "entry.publish", label: "Second" })];
+
+    let s = server(afterPage(two, 40, false));
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("activity", "--after", "12");
+    let lines = out.join("").split("\n");
+    expect(lines[0]).toMatch(/^at\s+user\s+via\s+action\s+target\s+message$/);
+    expect(lines[1]).toMatch(/\s+entry\.create\s+news\/Hello\s+-$/);
+    expect(lines[2]).toMatch(/\s+entry\.publish\s+news\/Second\s+-$/);
+    expect(lines[3]).toBe("Next: --after 40");
+    expect(lines).toHaveLength(5);
+    expect(out.join("")).not.toContain("More:");
+
+    out.length = 0;
+    s = server(afterPage(two, 40, true));
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("activity", "--after", "12");
+    lines = out.join("").split("\n");
+    expect(lines[3]).toBe("Next: --after 40 (more waiting: run it again now)");
+    expect(out.join("")).not.toContain("More:");
+
+    out.length = 0;
+    s = server(afterPage([], 12, false));
+    vi.stubGlobal("fetch", s.fetchImpl);
+    await run("activity", "--after", "12");
+    expect(out.join("")).toBe("(none)\nNext: --after 12\n");
+
+    out.length = 0;
+    const reply = afterPage(two, 40, true);
+    vi.stubGlobal("fetch", server(reply).fetchImpl);
+    await run("--json", "activity", "--after", "12");
+    expect(JSON.parse(out.join(""))).toEqual(reply);
+  });
+
   it("is described for people and AI", () => {
     const cmd = buildProgram().commands.find((c) => c.name() === "activity")!;
-    expect(cmd.description()).toBe("Show what happened on the site and who did it, newest first (what your role may read)");
+    expect(cmd.description()).toBe("Show what happened on the site and who did it, newest first, or since a row with --after (what your role may read)");
     const help = (flag: string) => cmd.options.find((o) => o.long === flag)!.description;
     expect(help("--since")).toBe("ISO time, or a duration before now: 30m, 12h, 7d, 2w");
+    expect(help("--after")).toBe("Show what happened after this row id, oldest first (the Next: --after value of your last look; 0 = from the oldest row kept)");
     expect(help("--action")).toBe("e.g. entry.publish, or entry. for every entry action");
-    expect(cmd.options.map((o) => o.long)).toEqual(["--since", "--until", "--user", "--action", "--collection", "--target", "--limit", "--offset"]);
+    expect(cmd.options.map((o) => o.long)).toEqual(["--since", "--until", "--user", "--action", "--collection", "--target", "--limit", "--offset", "--after"]);
   });
 });

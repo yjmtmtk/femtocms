@@ -349,7 +349,8 @@ export async function createKey(
  * Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. A manager sees
  * only the keys of managers, editors and contributors (OAuth children included); a child key lists none (requireKeyManager).
  * A delegate's root key lists their own keys and their invitees' keys (or one of those users'). Anyone else lists their own
- * keys (listOwnKeys); a `userRef` that is not the caller (an unknown one too, so names are not revealed) is refused.
+ * keys (listOwnKeys); a `userRef` that is not the caller is refused, an unknown one with the same answer. Other routes (and
+ * the activity log, for any staff) still tell whether a name exists: this list makes no promise beyond its own answer.
  */
 export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
   if (!canManagePeople(ctx.role)) {

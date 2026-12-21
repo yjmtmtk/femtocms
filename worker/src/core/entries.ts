@@ -16,7 +16,7 @@ import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
-import { readRoleIn, readsAsUnknown, roleIn, seesDraftsOf, viewerIn } from "./role-table";
+import { foundBy, readRoleIn, roleIn, seesDraftsOf, viewerIn } from "./role-table";
 import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -132,9 +132,11 @@ async function targetOf(
   return t;
 }
 
-function liveCollection(t: Target, name: string): Collection {
-  if (!t.collection) throw collectionNotFound(name);
-  return t.collection;
+/** The Target's collection, or the unknown collection's answer (a hidden non-public one too: foundBy). */
+function liveCollection(ctx: Ctx, t: Target, name: string): Collection {
+  const c = foundBy(ctx, name, t.collection);
+  if (!c) throw collectionNotFound(name);
+  return c;
 }
 
 function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
@@ -155,7 +157,7 @@ async function writeTarget(
   await settleHidden(ctx, collection);
   check(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   const row = liveRow(t, c, idOrSlug);
   // An entry the caller cannot read (a contributor and another's draft) is not there for its writes either.
   if (!canRead(ctx, c, readFacts(row))) throw entryNotFound(c.name, idOrSlug);
@@ -228,11 +230,9 @@ export async function getEntriesWithCollections(
  */
 export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string | null, pre?: Target): Promise<EntryRecord> {
   const t = await targetOf(ctx, collection, idOrSlug, pre, { formerSlug: true });
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   const label = idOrSlug ?? collection;
-  if (readRoleIn(ctx, c.name) === "public" && !c.public) {
-    throw readsAsUnknown(ctx, c.name, c) ? collectionNotFound(collection) : entryNotFound(collection, label);
-  }
+  if (readRoleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
   const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
   if (!row || !canRead(ctx, c, readFacts(row))) throw entryNotFound(collection, label);
   return toRecord(row);
@@ -266,7 +266,7 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
 
 export async function getSingle(ctx: Ctx, collection: string): Promise<EntryRecord> {
   const t = await targetOf(ctx, collection, null, undefined);
-  assertSingle(liveCollection(t, collection), "GET /api/<name>");
+  assertSingle(liveCollection(ctx, t, collection), "GET /api/<name>");
   return getEntryRecord(ctx, collection, null, t);
 }
 
@@ -377,7 +377,7 @@ export async function createEntry(ctx: Ctx, collection: string, input: EntryInpu
     throw submitterCreateDenied("A submitter key cannot set publishedAt or unpublishAt");
   }
   const t = await targetOf(ctx, collection, null, pre);
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   if (submitter && c.kind === "single") {
     throw submitterCreateDenied(`Collection "${c.name}" is a single collection, which a submitter key cannot write`);
   }
@@ -517,7 +517,7 @@ export async function putSingle(
   await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, null, pre);
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   assertSingle(c, "PUT /api/<name>");
   knownKeys(input, KEYS.put);
   const row = t.row;
@@ -537,7 +537,7 @@ export async function restoreRevision(
   await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
-  const c = liveCollection(t, collection);
+  const c = liveCollection(ctx, t, collection);
   // An entry in the trash is not in the Target: only then is it looked up again, to say so.
   const row = t.row ?? (await entryRowWithTrash(ctx, c, idOrSlug));
   if (!canRead(ctx, c, readFacts(row))) throw entryNotFound(c.name, idOrSlug);

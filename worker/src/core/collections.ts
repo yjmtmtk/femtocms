@@ -12,7 +12,7 @@ import { FIELD_NAME_RE, newId } from "./ids";
 import { capsOf } from "./plan";
 import { sameJson } from "./revisions";
 import { changedRuleFields, newlyUniqueFields, ruleWarnings, uniqueWarnings } from "./rule-check";
-import { collectionsSql, readRoleIn } from "./role-table";
+import { collectionsSql, foundBy, readRoleIn } from "./role-table";
 import type { Collection, FieldDef } from "./types";
 import { indexFailureWarnings, indexingWarnings, syncIndexes } from "./sync-indexes";
 
@@ -109,8 +109,9 @@ export async function getCollectionRow(
     ? ctx.db.prepare("SELECT * FROM collections WHERE name = ?").bind(name)
     : collectionStatement(ctx.db, name);
   const row = await stmt.first<CollectionRow>();
-  if (!row) throw collectionNotFound(name);
-  return toCollection(row);
+  const c = foundBy(ctx, name, row ? toCollection(row) : null);
+  if (!c) throw collectionNotFound(name);
+  return c;
 }
 
 // --- the per-request memo (Ctx.memo) ------------------------------------------------------------------
@@ -181,7 +182,8 @@ async function memoizedCollection(ctx: Ctx, name: string): Promise<Collection | 
 
 /**
  * Before a write's role check, where the collection is not read yet: a name hidden from the caller (CallerUser.hidden) is
- * read into the memo, so the check knows whether it is public (readsAsUnknown). One read at most, for hidden names only.
+ * read into the memo, so the check knows whether it reads as unknown (readsAsUnknown) or is public. One read at most, for
+ * hidden names only.
  */
 export async function settleHidden(ctx: Ctx, name: string): Promise<void> {
   if (ctx.user?.hidden.includes(name)) await memoizedCollection(ctx, name);

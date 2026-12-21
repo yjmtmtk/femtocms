@@ -119,8 +119,10 @@ role. Only an entry that names the collection gives one.
   table names the collection and the key's table does not, the user knows the name.
 - **A restricted public collection is not hidden from reads:** visitors read it, so its existence is public. A write there by
   a `"*"` user is the usual `403 This key has no role in "site"` with the `Your roles: ...` hint. Only non-public hidden
-  collections answer as unknown names. The refusal is decided where the collection is known (read anyway, through the
-  request's memo, and read only for hidden names); the authentication statement is unchanged.
+  collections answer as unknown names. The flow for a hidden non-public name is the unknown name's flow: its role checks see
+  the role `"*"` gives (so every check an unknown name meets comes first), and every lookup a write uses answers "no such
+  collection" for that caller. Whether a hidden name is public is read through the request's memo, only for hidden names;
+  the authentication statement is unchanged.
 - **"Your roles" lines** (refusal hints, the MCP instructions line, an invitation's `within yours (...)`) describe the
   effective table with the hidden names left out (an empty rest is `none`). A name the table writes is described as written:
   `{"*": "editor", "hr-files": "visitor"}` reads `editor in every other collection; none in hr-files`. `users list`, `login`
@@ -128,7 +130,9 @@ role. Only an entry that names the collection gives one.
 - **Accepted residuals** (not hidden, by design): (a) a collection definition the caller can read may name a hidden collection
   (a reference field's target): definitions are written by admins. (b) The never-wider check for delegated invites and child
   key tables still refuses a table naming a hidden collection (`Wider than yours in: hr-files ...`), which tells the caller
-  the name is a restricted collection: the bound must hold, and the caller typed the name.
+  the name is a restricted collection: the bound must hold, and the caller typed the name. (c) A reference value holding the id of an
+  entry in a hidden collection, written into a field that targets another collection, is refused with
+  `referenced entry belongs to "hr-files"`: it needs an entry id the caller already holds (ids are random).
 - **Never wider (delegated invites, and child keys in item 6).** Both tables are expanded before `widerKeys` compares them.
   A delegate with `{"*": "editor"}` cannot give `{"hr-files": "reader"}` when `hr-files` is restricted
   (`Wider than yours in: hr-files (reader; you are visitor).`), and an invitee's `"*"` never reaches a restricted collection,

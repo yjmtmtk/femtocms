@@ -6,8 +6,8 @@ import { getCollectionRow, settleHidden } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { acceptMatches, cleanFile, PRIVATE_SHAPE } from "./media";
-import { NO_COLLECTION, privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
-import { missingToWrite, roleIn } from "./role-table";
+import { privateTargetProblem, PUBLIC_COLLECTION, PUBLIC_UPLOAD_HINT, UPLOAD_HINT } from "./media-access";
+import { roleIn } from "./role-table";
 import type { FieldDef } from "./types";
 
 export interface UploadField { collection: string; public: boolean; field: FieldDef }
@@ -99,8 +99,6 @@ export async function uploadCollection(ctx: Ctx, opts: { private?: string; field
   }
   if (named === undefined) return null;
   await settleHidden(ctx, named);
-  // A hidden collection is missing here as an unknown name is, once the role check lets it through.
-  if (missingToWrite(ctx, named)) throw new FemtoError("bad_request", NO_COLLECTION(named), { hint: UPLOAD_HINT });
   assertStaffIn(ctx, named);
   const problem = await privateTargetProblem(ctx, named);
   if (problem !== null) {

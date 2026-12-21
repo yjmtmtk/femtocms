@@ -10,6 +10,7 @@ import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
 import { mediaOfCollectionSql } from "./media-access";
 import { pruneStatement, sameContent } from "./revisions";
+import { foundBy } from "./role-table";
 import type { Collection, Status } from "./types";
 import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
 import { startWrite, storedData, writeStatements, type PlannedWrite, type PlanStart } from "./write-plan";
@@ -90,7 +91,7 @@ export function batchReads(db: D1Database, collection: string, items: unknown[])
 
 /** The checks of the batch itself, in the single writes' order: the caller, the collection, its kind. */
 export function batchCollection(ctx: Ctx, collection: string, reads: D1Result[]): Collection {
-  const c = collectionFrom(reads[0]!);
+  const c = foundBy(ctx, collection, collectionFrom(reads[0]!));
   assertStaffIn(ctx, collection, c);
   if (!c) throw collectionNotFound(collection);
   if (c.kind === "single") {

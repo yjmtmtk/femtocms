@@ -142,6 +142,39 @@ describe("restricted collections", () => {
     for (const key of [manager, K]) expect((await api("POST", "/api/hr-files", { key, body: { data: { title: "y" } } })).status).toBe(201);
   });
 
+  it('every check before the lookup answers a hidden name as an unknown one: a "*" contributor\'s publish, a preview\'s body', async () => {
+    const con = await userKey({ "*": "contributor" }, "con");
+    const ed = await userKey({ "*": "editor" }, "ed");
+    const cases: [string, string, (c: string) => string, unknown?][] = [
+      [con, "POST", (c) => `/api/${c}/${hrId}/publish`],
+      [con, "POST", (c) => `/api/${c}/${hrId}/unpublish`],
+      [con, "POST", (c) => `/api/${c}`, { data: { title: "x" }, status: "published" }],
+      [con, "POST", (c) => `/api/${c}/batch`, { items: [{ data: { title: "x" }, status: "published" }] }],
+      [ed, "POST", (c) => `/api/${c}/${hrId}/preview`, { ttlSeconds: 0 }],
+      [ed, "POST", (c) => `/api/${c}/${hrId}/preview`, { bogus: 1 }],
+      [ed, "PATCH", (c) => `/api/${c}/${hrId}`, { data: { title: "x" }, bogus: 1 }],
+    ];
+    const asFor = (text: string, c: string) => JSON.parse(text.replaceAll(c, "<c>"));
+    for (const [key, method, path, body] of cases) {
+      const hidden = await api(method, path("hr-files"), { key, body });
+      const unknown = await api(method, path("nope"), { key, body });
+      const at = `${method} ${path("hr-files")} ${JSON.stringify(body)}`;
+      expect(hidden.status, at).toBe(unknown.status);
+      expect(asFor(await hidden.text(), "hr-files"), at).toEqual(asFor(await unknown.text(), "nope"));
+    }
+    // MCP: a contributor's batch that publishes, and an editor's publish_entry.
+    const mcpCases: [string, string, (c: string) => Record<string, unknown>][] = [
+      [con, "save_entries", (c) => ({ collection: c, items: [{ data: { title: "x" }, status: "published" }] })],
+      [ed, "publish_entry", (c) => ({ collection: c, id: hrId })],
+    ];
+    for (const [key, tool, args] of mcpCases) {
+      const client = await connect(key);
+      const hidden = errorOf(await call(client, tool, args("hr-files")));
+      const unknown = errorOf(await call(client, tool, args("nope")));
+      expect(asFor(JSON.stringify(hidden), "hr-files"), tool).toEqual(asFor(JSON.stringify(unknown), "nope"));
+    }
+  });
+
   it('a hidden name is refused as an unknown one by a reader\'s "*" and by a table without "*"', async () => {
     const reader = await userKey({ "*": "reader" }, "rea");
     const news = await userKey({ news: "editor" }, "nws");

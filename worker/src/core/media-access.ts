@@ -4,7 +4,7 @@
 // private to the collection it previews, whoever asks. Anyone else gets the answer of a missing file.
 import type { Ctx } from "./context";
 import type { MediaRow } from "./media";
-import { collectionsSql } from "./role-table";
+import { collectionsSql, foundBy } from "./role-table";
 
 export const NO_COLLECTION = (name: string) => `There is no collection "${name}"`;
 export const PUBLIC_COLLECTION = (name: string) => `Collection "${name}" is public, so it cannot own private files`;
@@ -15,8 +15,9 @@ export const PUBLIC_UPLOAD_HINT = "Upload into a collection with public: false, 
 /** Why `name` cannot own private files (NO_COLLECTION for a missing or trashed one, PUBLIC_COLLECTION), or null. Scope is the caller's own check. */
 export async function privateTargetProblem(ctx: Ctx, name: string): Promise<string | null> {
   const row = await ctx.db.prepare("SELECT public FROM collections WHERE name = ? AND deleted_at IS NULL").bind(name).first<{ public: number }>();
-  if (!row) return NO_COLLECTION(name);
-  return row.public === 1 ? PUBLIC_COLLECTION(name) : null;
+  const c = foundBy(ctx, name, row ? { public: row.public === 1 } : null); // a hidden one is missing, as an unknown name
+  if (!c) return NO_COLLECTION(name);
+  return c.public ? PUBLIC_COLLECTION(name) : null;
 }
 
 export interface OpenSql { sql: string; binds: unknown[] }

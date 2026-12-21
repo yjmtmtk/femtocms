@@ -233,7 +233,9 @@ describe("rows read by media serving", () => {
 // and the "*" contributor, 43 for a table without "*" (the visible items in those 20 rows: 20 for admin, 0 for the others); a full
 // window from id 1,000 reads, Paid / Free: admin 1,051 / 151 (the page stops at its 50 rows, the edge counts the window), the "*"
 // contributor 1,211 / 281, a table without "*" 1,114 / 214; admin with limit 50 as above. The bounds: nothing new 5, a look 200,
-// a window 5 W + 100.
+// a window 5 W + 100. A window examined while little is visible (after = 1,000, limit 50; the whole window is read and the
+// answer says where it ended, nextAfter = 1,000 + W, hasMore): Paid / Free, a reader 2,001 / 201 rows (0 items), a table
+// `{small: contributor}` 2,012 / 212 (20 / 10 items); bound 3 W + 100.
 describe("rows read by the activity log (50,000 rows)", () => {
   /**
    * A year's log in one statement, a row a minute, by share of every 1,000: 5% user, key and site rows, 1% in "small",
@@ -341,6 +343,30 @@ describe("rows read by the activity log (50,000 rows)", () => {
       expect(dense.read, plan).toBeLessThanOrEqual(50 + window + 10);
     }
     expect(measured).toHaveLength(8);
+  });
+
+  it("a window examined while almost nothing in it is visible reads at most 3 W + 100 rows, and says where it ended", { timeout: 120_000 }, async () => {
+    await seedLog();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_big', 'big', 'list', '[]', '2025-01-01', '2025-01-01')"),
+      env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) SELECT target_id, 'c_big', 'published', '{}', at, at FROM activity WHERE target_type = 'entry'"),
+    ]);
+    const callers: [string, Ctx][] = [["reader", userCtx("reader", "u_r", "r")], ['no *, ~1%', userCtx({ small: "contributor" }, "u_sm", "sm")]];
+    const sites: [string, typeof env, number][] = [["Paid", paidEnv() as unknown as typeof env, 1000], ["Free", env, 100]];
+    const measured: string[] = [];
+    for (const [plan, site, window] of sites) {
+      for (const [who, ctx] of callers) {
+        const label = `${plan}, ${who}`;
+        const { read, page } = await afterRead(ctx, site, { after: 1000, limit: 50 });
+        measured.push(`${label}: ${read} rows, ${page.items.length} items`);
+        // The whole window was examined (ids run from 1), and more lies past it.
+        expect(page.nextAfter, label).toBe(1000 + window);
+        expect(page.hasMore, label).toBe(true);
+        expect(page.items.length, label).toBeLessThan(50);
+        expect(read, label).toBeLessThanOrEqual(3 * window + 100);
+      }
+    }
+    expect(measured).toHaveLength(4);
   });
 
   /** The ids a scoped reader's page should hold, by the plain rule (any plan). */

@@ -94,6 +94,16 @@ const CAN_PUBLISH_MEDIA = [
   "- move any media to the trash and restore it, and find media no entry uses (delete_media, prune_media)",
   "- delete media you uploaded for good while nothing mentions it (delete_media with permanent)",
 ];
+// "*": editor with other entries (such as payroll: reader): editor rights on public media and on the files private to the
+// collections where the user is an editor, and only a contributor's on the files private to the rest (the core decides per item).
+const CAN_PUBLISH_MEDIA_MIXED = [
+  "- upload media, change the alt text of public media and of files private to the collections where you are an editor, and create preview links (get_preview_url)",
+  "- move public media, and files private to the collections where you are an editor, to the trash and restore them, and find media no entry uses (delete_media, prune_media)",
+  "- delete media you uploaded for good while nothing mentions it (delete_media with permanent)",
+];
+const CANNOT_MEDIA_MIXED = [
+  "- change files private to the collections where you are not an editor, or move them unless you uploaded them and no entry uses them",
+];
 const CAN_CONTRIBUTE = [
   "- create draft entries, and edit, delete and restore the drafts you created",
 ];
@@ -175,7 +185,7 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
         ? "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are a contributor or editor; any other collection looks to you as it does to a visitor"
         : "- read every collection and entry, including drafts and entries waiting for review",
       ...(rights.publish ? CAN_PUBLISH : CAN_CONTRIBUTE),
-      ...(rights.anyMedia ? CAN_PUBLISH_MEDIA : rights.publish ? CAN_MEDIA_SCOPED : CAN_CONTRIBUTE_MEDIA),
+      ...(rights.anyMedia ? (mixed ? CAN_PUBLISH_MEDIA_MIXED : CAN_PUBLISH_MEDIA) : rights.publish ? CAN_MEDIA_SCOPED : CAN_CONTRIBUTE_MEDIA),
       "- rotate your own key, make child keys for apps, and list and revoke your own keys (rotate_key, create_child_key, list_keys, revoke_key)",
       ...(rights.people === "all"
         ? [
@@ -190,7 +200,7 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
           : ["- see what happened in your collections, and why (list_activity)"]),
       ...(rights.emptyTrash ? ["- empty the trash (empty_trash)"] : []),
       "You cannot:",
-      ...(rights.publish ? (rights.anyMedia ? [] : CANNOT_MEDIA_SCOPED) : CANNOT_PUBLISH),
+      ...(rights.publish ? (rights.anyMedia ? (mixed ? CANNOT_MEDIA_MIXED : []) : CANNOT_MEDIA_SCOPED) : CANNOT_PUBLISH),
       CANNOT_ADMIN,
       rights.people === "all"
         ? "- change, remove or invite an admin, a reader or a submitter, or make anyone one of these (only an admin can)"
@@ -238,7 +248,9 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
       ? "delete_entry moves drafts and published entries to the trash; restore_from_trash brings them back."
       : "delete_entry moves the drafts you created to the trash; restore_from_trash brings them back.");
     lines.push(rights.anyMedia
-      ? "delete_media moves media to the trash; restore_from_trash brings it back."
+      ? mixed
+        ? "delete_media moves public media, and files private to the collections where you are an editor, to the trash; restore_from_trash brings them back."
+        : "delete_media moves media to the trash; restore_from_trash brings it back."
       : rights.publish
         ? "delete_media moves files private to the collections where you are an editor, and public media you uploaded that no entry uses, to the trash; restore_from_trash brings them back."
         : "delete_media moves media you uploaded that no entry uses to the trash; restore_from_trash brings it back.");

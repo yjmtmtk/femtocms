@@ -890,6 +890,21 @@ describe("roles", () => {
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM activity WHERE action LIKE 'user.%'").first()).toEqual({ n: 0 });
   });
 
+  it('the media lines of { "*": editor, payroll: reader } name the files private to the collections where it is an editor, as the core decides', async () => {
+    const text = (await connect(await userKey({ "*": "editor", payroll: "reader" }, "pat"))).getInstructions()!;
+    expect(text).not.toContain("move any media");
+    expect(text).not.toContain("delete_media moves media to the trash");
+    expect(text).toContain(
+      "- move public media, and files private to the collections where you are an editor, to the trash and restore them, and find media no entry uses (delete_media, prune_media)",
+    );
+    expect(text).toContain(
+      "- change files private to the collections where you are not an editor, or move them unless you uploaded them and no entry uses them",
+    );
+    // A plain "*": editor keeps the short lines.
+    const plain = (await connect(await userKey("editor", "ed"))).getInstructions()!;
+    expect(plain).toContain("- move any media to the trash and restore it, and find media no entry uses (delete_media, prune_media)");
+  });
+
   it("a delegate's invite_user needs roles and stays within the bound", async () => {
     await call(await connect(K), "create_collection", news);
     const deeKey = await userKey({ news: "editor", column: "contributor" }, "dee", "u_dee", { canInvite: true });

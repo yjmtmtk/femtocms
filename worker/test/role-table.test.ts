@@ -11,6 +11,7 @@ import {
 } from "../src/core/entries";
 import type { FemtoError } from "../src/core/errors";
 import { getMediaRecord, listMedia, updateMedia, uploadMedia } from "../src/core/media";
+import { trashMediaMany } from "../src/core/media-delete";
 import { pruneMedia } from "../src/core/media-usage";
 import { presentEntry, readCollectionEntries } from "../src/core/present";
 import { createPreviewUrl } from "../src/core/preview";
@@ -335,6 +336,25 @@ describe("per collection: media, trash, log", () => {
     const pruned = await pruneMedia(t, { apply: true });
     expect(pruned.items.map((i) => i.id).sort()).toEqual([oldPublic, newsFile].sort());
     expect((await getMediaRecord(admin(), payrollFile)).id).toBe(payrollFile); // still live
+  });
+
+  it('{ "*": editor, payroll: reader } cannot move payroll\'s private files to the trash, with or without force; public media moves', async () => {
+    const t = userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t");
+    const hint = "Leave them, or ask an editor of their collection, a manager or an admin to do this.";
+    for (const ids of [[payrollFile], [oldPublic, payrollFile]]) {
+      await expect(trashMediaMany(t, ids)).rejects.toMatchObject({
+        code: "forbidden", hint,
+        message: `Files private to collections where you are not an editor move only when you uploaded them (not ${payrollFile}); nothing was moved`,
+      });
+      await expect(trashMediaMany(t, ids, { force: true })).rejects.toMatchObject({
+        code: "forbidden", hint,
+        message: `Files private to collections where you are not an editor cannot be moved with force (${payrollFile}); nothing was moved`,
+      });
+    }
+    expect((await getMediaRecord(admin(), payrollFile)).id).toBe(payrollFile); // still live
+    expect(await trashMediaMany(t, [oldPublic, newsFile])).toEqual({ trashed: [oldPublic, newsFile] });
+    // The plain "*": editor still moves every file, private ones included.
+    expect(await trashMediaMany(whole(), [payrollFile])).toEqual({ trashed: [payrollFile] });
   });
 
   it('the trash lists entries where the user is contributor or above, and collections only through "*"', async () => {

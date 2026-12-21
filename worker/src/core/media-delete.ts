@@ -9,7 +9,7 @@ import { FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { hiddenMedia } from "./media-access";
-import { canPublish } from "./roles";
+import { canPublish, type Role } from "./roles";
 import { readRoleIn } from "./role-table";
 
 const R2_DELETE_BATCH = 1000;
@@ -81,7 +81,9 @@ export const inUseFrom = (ids: string[]) =>
 export const askEditor = (ctx: Ctx): string =>
   ctx.role === "contributor"
     ? "Leave them, or ask an editor, manager or admin to do this."
-    : 'Leave them, or ask a user with "*": editor, a manager or an admin to do this.';
+    : canChangeMediaOf(ctx, null) // "*": editor with a downward entry: what it may not change is private to such a collection
+      ? "Leave them, or ask an editor of their collection, a manager or an admin to do this."
+      : 'Leave them, or ask a user with "*": editor, a manager or an admin to do this.';
 
 /** Of these media ids, those that exist (live or trashed) and were not uploaded by the caller: no uploader is nobody's. */
 export async function notOwn(ctx: Ctx, ids: string[]): Promise<string[]> {
@@ -94,12 +96,15 @@ export async function notOwn(ctx: Ctx, ids: string[]): Promise<string[]> {
 
 /**
  * Of these media ids, those the caller has no editor's rights on (canChangeMediaOf): every id for a contributor, none for
- * staff with `"*": editor` or above (no read), and for an editor in some collections the existing public files and files
- * private to collections where it is not an editor. In the order given.
+ * staff who are editors or above everywhere (no read), and otherwise the existing files the caller may not change: public
+ * ones for an editor in some collections, and files private to collections where it is not an editor (with `"*": editor`
+ * too, a downward entry such as `payroll: reader` keeps payroll's files). In the order given.
  */
 async function limitedMedia(ctx: Ctx, ids: string[]): Promise<string[]> {
   if (!canPublish(ctx.role)) return ids;
-  if (ids.length === 0 || canChangeMediaOf(ctx, null)) return [];
+  if (ids.length === 0) return [];
+  const below = ctx.user && Object.entries(ctx.user.roles).some(([k, v]) => k !== "*" && !canPublish(v as Role));
+  if (canChangeMediaOf(ctx, null) && !below) return [];
   const { results } = await ctx.db.prepare("SELECT id, collection FROM media WHERE id IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(ids)).all<{ id: string; collection: string | null }>();
   const limited = new Set(results.filter((r) => !canChangeMediaOf(ctx, r.collection)).map((r) => r.id));
@@ -121,10 +126,18 @@ export async function trashMediaMany(ctx: Ctx, ids: unknown, opts: { force?: boo
   const hidden = await hiddenMedia(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id)));
   const limited = await limitedMedia(ctx, [...new Set(given)].filter((id) => MEDIA_ID_RE.test(id) && !hidden.has(id)));
   if (limited.length) {
-    if (force) throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} cannot move media that entries use (force)`, { hint: askEditor(ctx) });
+    // With editor rights on public media, what is limited is files private to collections where the caller is not an editor.
+    const privateOnly = canChangeMediaOf(ctx, null);
+    if (force) {
+      throw new FemtoError("forbidden", privateOnly
+        ? `Files private to collections where you are not an editor cannot be moved with force (${limited.join(", ")}); nothing was moved`
+        : `${limitedMediaWho(ctx)} cannot move media that entries use (force)`, { hint: askEditor(ctx) });
+    }
     const others = await notOwn(ctx, limited);
     if (others.length) {
-      throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can move only media it uploaded (not ${others.join(", ")}); nothing was moved`, { hint: askEditor(ctx) });
+      throw new FemtoError("forbidden", privateOnly
+        ? `Files private to collections where you are not an editor move only when you uploaded them (not ${others.join(", ")}); nothing was moved`
+        : `${limitedMediaWho(ctx)} can move only media it uploaded (not ${others.join(", ")}); nothing was moved`, { hint: askEditor(ctx) });
     }
   }
   return moveMedia(ctx, given, force, new Set(limited), hidden);

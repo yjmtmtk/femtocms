@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { listActivity, type ActivityParams } from "../src/core/activity";
+import { listActivity, type ActivityAfterPage, type ActivityParams } from "../src/core/activity";
 import { createCtx, type Ctx } from "../src/core/context";
 import { updateEntry } from "../src/core/entries";
 import { runWebhook, setWebhook } from "../src/core/webhook";
@@ -300,7 +300,7 @@ describe("rows read by the activity log (50,000 rows)", () => {
   /** What a whole after read (the page statement and the edge statement) read, as `ctx` on `site` with `params`. */
   async function afterRead(ctx: Ctx, site: typeof env, params: ActivityParams) {
     const m = rowsDb(env.DB);
-    const page = await listActivity({ ...ctx, env: site, db: m.db }, params);
+    const page = (await listActivity({ ...ctx, env: site, db: m.db }, params)) as ActivityAfterPage;
     const stmts = m.trips.flat().filter((s) => s.sql.includes("FROM activity"));
     expect(stmts, JSON.stringify(stmts)).toHaveLength(2);
     return { read: stmts.reduce((sum, s) => sum + s.read, 0), page };

@@ -238,7 +238,7 @@ export function canInviteProblem(table: RoleTable): string | null {
   if (top === "admin" || top === "manager") return "a manager or admin cannot hold canInvite: they manage people already";
   if (top === "submitter") return "a submitter cannot hold canInvite: it is a form's key";
   if (!Object.values(table).some((v) => v === "contributor" || v === "editor")) {
-    return "a table of readers only cannot hold canInvite: it is a service account";
+    return "a table of readers only cannot hold canInvite: it works in no collection to invite people into";
   }
   return null;
 }

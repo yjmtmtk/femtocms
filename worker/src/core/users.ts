@@ -138,7 +138,7 @@ export function assertInReach(
   }
   if (!inManagerReach(target)) {
     throw new FemtoError("forbidden", "A manager cannot change a reader", {
-      hint: "A reader is a service account (such as a website's server) that the site's administrator sets up. Ask the site's administrator.",
+      hint: "A table of readers only (a person who reads, such as an auditor, or a service such as a website's server) is invited and looked after only by an admin. Ask the site's administrator.",
     });
   }
 }

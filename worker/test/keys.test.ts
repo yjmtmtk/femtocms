@@ -254,7 +254,7 @@ describe("keys for managers", () => {
   };
   const READER_TARGET = {
     code: "forbidden", message: "A manager cannot change a reader",
-    hint: "A reader is a service account (such as a website's server) that the site's administrator sets up. Ask the site's administrator.",
+    hint: "A table of readers only (a person who reads, such as an auditor, or a service such as a website's server) is invited and looked after only by an admin. Ask the site's administrator.",
   };
   const keyCount = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
 

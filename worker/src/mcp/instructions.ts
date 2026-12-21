@@ -55,9 +55,12 @@ const STEP_PENDING =
   'Check list_entries with status "pending" for drafts that are waiting for review. Look at each one (get_entry, get_preview_url), then publish_entry when it is good.';
 const STEP_LIST =
   'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed.';
+/** The same, for a table that is an editor's in some collections only. */
+const STEP_LIST_MIXED =
+  'list_entries returns published entries by default; pass status "all" or "draft" to see drafts, or status "pending" to see the drafts that someone has asked to have reviewed. Where you are a contributor you see only your own drafts, and where you are a reader status other than published is refused.';
 /** For a contributor: its lists of drafts hold only the drafts it created. */
 const STEP_LIST_OWN =
-  'list_entries returns published entries by default; pass status "all" or "draft" to see the drafts you created too (drafts of others are never listed), or status "pending" for your drafts that have a review request. In a collection where you have no role, status other than published is refused.';
+  'list_entries returns published entries by default; pass status "all" or "draft" to see the drafts you created too (drafts of others are never listed), or status "pending" for your drafts that have a review request. Where you are not a contributor or editor, status other than published is refused.';
 const PUBLISH_PRIVATE =
   'In a collection that is not public (public: false), publish_entry releases the entry inside the company: readers see it from then on. For readers a draft is "in preparation": they cannot tell it from nothing.';
 /** The bulk-change line, with the site's maximums (plain numbers). */
@@ -242,7 +245,7 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
     step(STEP_PREVIEW_PUBLISH);
     lines.push(SCHEDULE, PUBLISH_PRIVATE);
     step(STEP_PENDING);
-    step(STEP_LIST);
+    step(mixed ? STEP_LIST_MIXED : STEP_LIST);
     lines.push(bulkLine(capsOf(ctx.env)));
   } else {
     step("Show the human the preview link (get_preview_url) and ask what to change.");

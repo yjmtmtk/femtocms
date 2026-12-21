@@ -5,7 +5,7 @@ that ran one femtocms as the business tool of a company with four departments (f
 `HR-`, `SA-`, `FI-`). This spec designs how each approved item lands.
 "Approved" means the owner approved the item in the scope. "Planner call" marks a decision this spec makes inside an approved
 item. The owner may overturn any Planner call; the builder may change only what "Left to the builder" lists. Owner questions
-are at the end.
+are decided at the end.
 
 ## Intent
 
@@ -52,8 +52,8 @@ collections out of every table, but it cannot keep that list correct for collect
   plus managers and admins, and `users list` shows those tables.
 - Telling a reader how many log rows were hidden (summary a.4).
 - Ledger holders as references, per-holder sums, a month-closed marker (S3 items 8 and 13 beyond docs).
-- Key tables on keys that are not child keys, or on invitations (see owner question 5).
-- Changing who manages a table of readers only (see owner question 2).
+- Key tables on keys that are not child keys, or on invitations (owner answer 5).
+- Changing who manages a table of readers only (owner answer 2).
 - Sharing one file with one person in a logged, revocable way (HR-19, GA-20).
 
 ## 1. Restricted collections (approved)
@@ -275,7 +275,7 @@ entries.
   (index `keys_user`). It is one more `OR` term in the walk, or one more branch in the union for a table read by branches.
 - *Planner call:* **and the `user.*` rows about themselves** (`a.target_type = 'user' AND a.target_id = :me`): who added them,
   and every change of their table (FI-15 and FI-03: "my role changed and nobody told me"). It is the same idea (rows about
-  yourself) in the same branch. See owner question 3.
+  yourself) in the same branch. Decided: owner answer 3.
 - *Planner call:* these rows show `keyId` and `connection`. They name the caller's own keys.
 - **Readers now read the log.** `GET /api/activity` and `femtocms activity` answer `200` for a reader, with only these rows
   (they had `403`). Readers still get no entry, collection or media rows: the other privacy rules are kept, as approved.
@@ -347,7 +347,7 @@ entries.
   is still refused.
 - **Who:** whoever manages the user. A table of readers only stays outside a manager's and a delegate's reach (0.36.0 call 6),
   so in practice an admin's root key invites a reader (`keys create audit --invite`, or MCP `invite_user` with the admin's
-  key in a header). See owner question 2.
+  key in a header). Decided: owner answer 2.
 - **The note** for a reader has no MCP connector line (a read key cannot use MCP), and its role line is
   `Readers read published entries, in collections that are not public too, through the CLI or the HTTP API; a read key cannot use MCP.`
   The terminal and app lines stay.
@@ -546,7 +546,7 @@ contributor in each, an auditor with `{"*": "reader"}`), then `upgrade` to 0.37.
 ## Risks
 
 - **"Restricted" read as "secret from everyone".** Managers and admins still reach it. Mitigated by the wording in the
-  reference, the MCP instructions and the update warning. Owner question 1 asks about the default.
+  reference, the MCP instructions and the update warning. Owner answer 1 keeps the default `false`.
 - **Workflows where contributors read each other's drafts** (peer review, a shared board) stop working. This is in Action
   needed. Such users become editors in that collection, or get a user each (as the reference already advises for agents).
 - **Media open cost** on large private collections and contributor media lists (see Performance). It is measured in
@@ -557,7 +557,7 @@ contributor in each, an auditor with `{"*": "reader"}`), then `upgrade` to 0.37.
   check) must never be swapped. `CallerUser` holds both, named apart. Tests cover a delegate guard with a restricted
   collection and with a narrowed child key.
 - **A reader-only person versus a service account.** Both are tables of readers only. Invitations now work for both, but only
-  an admin manages them (owner question 2).
+  an admin manages them (owner answer 2).
 - **The status refusal** may surprise a script that sent `status=all` with a reader key. It is in Action needed.
 
 ## Left to the builder
@@ -569,23 +569,20 @@ contributor in each, an auditor with `{"*": "reader"}`), then `upgrade` to 0.37.
   columns.
 - Removing branches that item 2 makes unreachable.
 
-## Owner questions
+## Decided (owner answers, 2026-12-21)
 
-1. **Should a new `public: false` collection be restricted by default?** DR-14 asked for "new private collections closed by
-   default". *Recommendation:* no. Keep `false` as the default, and let the admin instructions tell the AI to create a
-   department's collection with `restricted: true`. Company-wide shared data (a staff directory, news) is also `public: false`,
-   a closed default would hide it from every `"*"` reader without a word, and a flag that is always set explicitly is easier to
-   read in an export.
-2. **Should managers (and delegates) manage tables of readers only now that people, not only servers, can hold them?** DR-31:
-   the president (a manager) could not close HR data to the auditor. *Recommendation:* not in 0.37.0. `restricted` removes the
-   need in that case (the auditor's `"*"` no longer reaches `hr-files`), and the service-account boundary stays simple.
-   Revisit if the next trial still needs it.
-3. **Include the `user.*` rows about yourself in the log** (who added you, every change of your table), next to the approved
-   own-key rows? *Recommendation:* yes, as designed (Planner call in item 5). It is the same branch, it answers FI-03 and
-   FI-15, and it shows nothing about anyone else.
-4. **Balances for readers and contributors keep counting every line**, others' drafts included, so a total may not match the
-   lines they can list (DR-29). *Recommendation:* keep it and document it. The balance is the number the rule protects, and
-   a per-group count of hidden lines would add a field for one auditing case that the auditor can settle by asking an editor.
-5. **Key tables only on child keys?** The approved item covers `keys create --child`. A manager could also want a narrowed
-   plain key for another user, or a narrowed invitation. *Recommendation:* child keys only. A narrower person is a narrower
-   user (a table), and a narrower program is a child key of the person who runs it.
+The owner answered the five questions exactly as recommended.
+
+1. **A new `public: false` collection is not restricted by default.** `restricted` defaults to `false`. The admin
+   instructions tell the AI to create a department's collection with `restricted: true`. Company-wide shared data (a staff
+   directory, news) is also `public: false`, a closed default would hide it from every `"*"` reader without a word, and a flag
+   that is always set explicitly is easier to read in an export (DR-14).
+2. **Managers and delegates do not manage tables of readers only in 0.37.0.** `restricted` removes the need in DR-31 (the
+   auditor's `"*"` no longer reaches `hr-files`), and the service-account boundary stays simple. Revisit if the next trial
+   still needs it.
+3. **The log shows the caller's own `user.*` rows** (who added them, every change of their table) as well as the rows about
+   their own keys (item 5). Same branch; it answers FI-03 and FI-15 and shows nothing about anyone else.
+4. **Balances keep counting every line**, others' drafts included, for readers and contributors too, so a total may not match
+   the lines they can list (DR-29). Documented in the reference. The balance is the number the rule protects.
+5. **Key tables only on child keys.** A narrower person is a narrower user (a table), and a narrower program is a child key of
+   the person who runs it. `roles` on any other key creation or invitation is refused.

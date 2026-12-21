@@ -77,13 +77,14 @@ const HELD_PIECES = JSON.stringify(Array.from({ length: Math.ceil(2_000_000 / HE
  * heldBy for many rows at once (`many`): the ids of the files private to a collection where the caller is a contributor or
  * a reader (not an editor) that a live entry there it reads holds, as one subquery that SQLite runs once per statement (it
  * names no outer row), not once per media row. Only the collections that hold a file the caller did not upload are read.
- * Each such entry is read once, in pieces of HELD_SPLIT_MAX characters that overlap by 13 (one piece for most entries, so
- * no quoted copy nears D1's 2 MB value limit), and each piece is split at every "m_" (its text, quoted as a JSON string,
- * becomes a JSON array whose items after the first start with "m_"), and the first 14 characters of each item are
- * looked up as a media id. An id never holds another "m_", so every place the text holds an id starts an item, as
- * MEDIA_ID_IN_TEXT finds it; an id cut by a piece's end lies whole in the next piece. Rows: the files of the band, the
- * collections and those entries once, and one per "m_" in them (D1 counts each item of json_each as a row read), instead
- * of the collection's entries for every media row a page passes over.
+ * Each such entry is read once and split at every "m_" (its text, quoted as a JSON string, becomes a JSON array whose items
+ * after the first start with "m_"), and the first 14 characters of each item are looked up as a media id. An id never
+ * holds another "m_", so every place the text holds an id starts an item, as MEDIA_ID_IN_TEXT finds it. An entry longer
+ * than HELD_SPLIT_MAX is split the same way in pieces of HELD_SPLIT_MAX characters that overlap by 13 (an id cut by a
+ * piece's end lies whole in the next piece), so no quoted copy nears D1's 2 MB value limit, into the array of the ids of
+ * its collection's files it holds. Rows: the files of the band, the collections and those entries once, and one per "m_"
+ * in them (D1 counts each item of json_each as a row read), instead of the collection's entries for every media row a
+ * page passes over.
  */
 function heldOnce(ctx: Ctx, me: string | null, now: string): OpenSql | null {
   const reader = collectionsSql(ctx, "reader", "m3.collection");
@@ -97,16 +98,22 @@ function heldOnce(ctx: Ctx, me: string | null, now: string): OpenSql | null {
     : contributor.sql === "1"
       ? { sql: "(e.status = 'published' OR e.created_by = ?)", binds: [me] }
       : { sql: `CASE WHEN ${contributor.sql} THEN (e.status = 'published' OR e.created_by = ?) ELSE ${live} END`, binds: [...contributor.binds, me, now, now] };
-  const piece = `substr(e.data, p.value * ${HELD_STEP} + 1, ${HELD_SPLIT_MAX})`;
+  const split = (data: string) => `'[' || replace(json_quote(${data}), 'm_', '","m_') || ']'`;
+  // An entry past HELD_SPLIT_MAX: the ids of its collection's files it holds, found piece by piece (each piece read only
+  // when the ones before it did not reach the entry's end), as one JSON array.
+  const pieces =
+    `(SELECT json_group_array(DISTINCT m4.id) FROM json_each('${HELD_PIECES}') p CROSS JOIN json_each(${split(`substr(e.data, p.value * ${HELD_STEP} + 1, ${HELD_SPLIT_MAX})`)}) j4 ` +
+    `CROSS JOIN media m4 WHERE p.value * ${HELD_STEP} + 13 < length(e.data) AND substr(j4.value, 1, 2) = 'm_' ` +
+    "AND m4.id = substr(j4.value, 1, 14) AND m4.collection = c.name)";
   return {
-    // CROSS JOIN keeps this order (collections, their entries, the pieces, the items, the media id lookup): no other order
-    // reads each entry once. A piece is read only when the ones before it did not reach the entry's end.
-    sql: `(SELECT m2.id FROM collections c CROSS JOIN entries e CROSS JOIN json_each('${HELD_PIECES}') p ` +
-      `CROSS JOIN json_each('[' || replace(json_quote(${piece}), 'm_', '","m_') || ']') j CROSS JOIN media m2 ` +
+    // CROSS JOIN keeps this order (collections, their entries, the items, the media id lookup): no other order reads each
+    // entry once.
+    sql: `(SELECT m2.id FROM collections c CROSS JOIN entries e ` +
+      `CROSS JOIN json_each(CASE WHEN length(e.data) <= ${HELD_SPLIT_MAX} THEN ${split("e.data")} ELSE ${pieces} END) j CROSS JOIN media m2 ` +
       "WHERE m2.id = substr(j.value, 1, 14) AND c.deleted_at IS NULL AND c.name IN (SELECT m3.collection FROM media m3 WHERE m3.collection IS NOT NULL" +
       `${band.map((x) => ` AND ${x.sql}`).join("")} AND NOT ${uploadedBy("m3")}) ` +
       `AND e.collection_id = c.id AND e.deleted_at IS NULL AND ${readable.sql} AND instr(e.data, 'm_') > 0 ` +
-      `AND p.value * ${HELD_STEP} + 13 < length(e.data) AND substr(j.value, 1, 2) = 'm_' AND m2.collection = c.name)`,
+      "AND substr(j.value, 1, 2) = 'm_' AND m2.collection = c.name)",
     binds: [...band.flatMap((x) => x.binds), me, ...readable.binds],
   };
 }

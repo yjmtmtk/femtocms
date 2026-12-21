@@ -167,11 +167,13 @@ describe("query plans", () => {
       `SELECT m.* FROM media m WHERE m.deleted_at IS NULL AND ${open.sql} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 11 OFFSET 0`, open.binds,
     );
     expect(p).toMatch(/SCAN m USING INDEX media_recent/);
-    expect(p).not.toMatch(/TEMP B-TREE|CORRELATED LIST/);
-    // The held list: collections, their entries (an index search), the pieces and the items of each, then the media row by its id.
-    expect(p).toMatch(/SEARCH c USING INDEX sqlite_autoindex_collections_2 \(name=\?\)\n(.*\n)*SEARCH e USING INDEX entries_\w+ \(collection_id=\? AND deleted_at=\?\)\n(.*\n)*SCAN p VIRTUAL TABLE INDEX \d+:\n(.*\n)*SCAN j VIRTUAL TABLE INDEX \d+:\n(.*\n)*SEARCH m2 USING INDEX sqlite_autoindex_media_1 \(id=\?\)/);
+    expect(p).not.toMatch(/TEMP B-TREE(?! FOR json_group_array\(DISTINCT\))|CORRELATED LIST/); // only an entry past HELD_SPLIT_MAX dedupes its ids
+    // The held list: collections, their entries (an index search), the items of each, then the media row by its id.
+    expect(p).toMatch(/SEARCH c USING INDEX sqlite_autoindex_collections_2 \(name=\?\)\n(.*\n)*SEARCH e USING INDEX entries_\w+ \(collection_id=\? AND deleted_at=\?\)\n(.*\n)*SCAN j VIRTUAL TABLE INDEX \d+:\n(.*\n)*SEARCH m2 USING INDEX sqlite_autoindex_media_1 \(id=\?\)/);
     expect(p).toMatch(/SEARCH m3 USING INDEX media_collection/);
-    expect(p).not.toMatch(/CORRELATED SCALAR SUBQUERY/); // an entry past HELD_SPLIT_MAX is read in pieces, not checked per file
+    // An entry past HELD_SPLIT_MAX only: its pieces, their items, the media row by its id (not every file of the collection).
+    expect(p).toMatch(/CORRELATED SCALAR SUBQUERY \d+\n(.*\n)*SCAN p VIRTUAL TABLE INDEX \d+:\n(.*\n)*SCAN j4 VIRTUAL TABLE INDEX \d+:\n(.*\n)*SEARCH m4 USING INDEX sqlite_autoindex_media_1 \(id=\?\)/);
+    expect(p).not.toMatch(/SEARCH m4 USING INDEX media_collection/);
     // One file (no `many`): heldBy, the per-row scan of the file's collection.
     const one = mediaOpenSql(ctx);
     expect(await planOf(`SELECT m.* FROM media m WHERE m.id = ? AND ${one.sql}`, ["m_000000000001", ...one.binds])).toMatch(/CORRELATED SCALAR SUBQUERY/);
@@ -315,13 +317,13 @@ describe("activity log plans", () => {
   it("an unscoped contributor walks activity_at without sorting; its filters use their indexes", async () => {
     const all = await activityPlan(contributor());
     expect(all).toMatch(/SCAN a USING INDEX activity_at/);
-    expect(all).not.toMatch(/activity_target|TEMP B-TREE/);
+    expect(all).not.toMatch(/activity_target|TEMP B-TREE(?! FOR json_group_array\(DISTINCT\))/);
     // "*" reaches only collections that still exist: one probe of the collections name index per row (0.37.0).
     expect(all).toMatch(/SEARCH c USING COVERING INDEX sqlite_autoindex_collections_\d \(name=\?\)/);
     expect(await activityPlan(contributor(), { since: "2026-12-01" })).toMatch(/SEARCH a USING INDEX activity_at \(at>\?\)/);
     const collection = await activityPlan(contributor(), { collection: "news" });
     expect(collection).toMatch(/SEARCH a USING INDEX activity_collection \(collection=\?\)/);
-    expect(collection).not.toMatch(/TEMP B-TREE/);
+    expect(collection).not.toMatch(/TEMP B-TREE(?! FOR json_group_array\(DISTINCT\))/);
     expect(await activityPlan(contributor(), { target: "e_1" })).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
   });
 

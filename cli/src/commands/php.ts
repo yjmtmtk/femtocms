@@ -8,7 +8,7 @@ import { print } from "../output";
 import { scanSite, type ScanCollection } from "../site/scan";
 import type { SiteRoute } from "../../../worker/src/site/routes";
 import { formatRolesArg, rolesJson, type RoleTable } from "../../../worker/src/core/roles";
-import { connectionFor, guarded, isJson } from "./shared";
+import { connectionFor, guarded, isJson, rolesOf } from "./shared";
 
 // `femtocms php --out <dir>`: makes a site folder servable from a PHP host (Apache .htaccess). femtocms.php is ours and
 // replaced on every run; femtocms-config.php, .htaccess and femtocms-cache/.htaccess are the user's, written only when missing.
@@ -102,6 +102,7 @@ const RENDER_ROLES: RoleTable = { "*": "reader" };
 /** The reader user femtocms.php calls as: reused when active, added (or restored, with the reader table) when not. */
 async function ensureRenderUser(client: FemtoClient): Promise<void> {
   const { items } = await client.request<{ items: UserRow[] }>("GET", "/api/users");
+  for (const u of items) rolesOf(u); // a Worker older than 0.36.0: upgrade first (it would refuse the table below)
   const found = items.find((u) => u.name.toLowerCase() === RENDER_USER && u.removedAt === null);
   if (found && rolesJson(found.roles) !== rolesJson(RENDER_ROLES)) {
     throw new Error(

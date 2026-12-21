@@ -94,6 +94,21 @@ describe("femtocms php --out", () => {
     expect(existsSync(join(dir, "femtocms-config.php"))).toBe(false);
   });
 
+  it("a Worker older than 0.36.0 (users without roles) is told to upgrade before any user or key is made", async () => {
+    const users = [
+      { name: "owner", role: "admin", collections: null, removedAt: null },
+      { name: "site-render", role: "reader", collections: null, removedAt: null },
+    ] as unknown as { name: string; roles: Record<string, string>; removedAt: string | null }[];
+    for (const list of [users, users.slice(0, 1)]) {
+      const old = server({ users: list });
+      await expect(run(old)).rejects.toThrow(
+        "This site's Worker is older than 0.36.0 and answers without role tables. Run femtocms upgrade, then run this again",
+      );
+      expect(old.calls.filter((c) => c.method === "POST")).toEqual([]);
+    }
+    expect(existsSync(join(dir, "femtocms-config.php"))).toBe(false);
+  });
+
   it("a second run creates no key and leaves the user's files alone; femtocms.php is replaced", async () => {
     await run(server());
     const before = { config: read("femtocms-config.php"), htaccess: read(".htaccess"), cache: read("femtocms-cache/.htaccess") };

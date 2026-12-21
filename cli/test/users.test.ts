@@ -224,6 +224,28 @@ describe("users commands", () => {
     expect(s.calls).toEqual([]);
   });
 
+  it("a Worker older than 0.36.0 (users with role and collections, no roles): list, add and update say to run femtocms upgrade", async () => {
+    const UPGRADE = "This site's Worker is older than 0.36.0 and answers without role tables. Run femtocms upgrade, then run this again";
+    const old = (name: string) => ({ id: `u_${name}`, name, role: "editor", collections: null, createdAt: "2026-12-01T00:00:00.000Z", removedAt: null });
+    const s = server({
+      "GET /api/me": { user: old("owner") },
+      "GET /api/users": { items: [old("owner"), old("taro")] },
+      "GET /api/keys": { items: [] },
+      "POST /api/users": { user: old("hanako"), restored: false },
+      "PATCH /api/users/taro": { user: old("taro") },
+    });
+    vi.stubGlobal("fetch", s.fetchImpl);
+    for (const args of [["list"], ["list", "--json"], ["add", "hanako", "--roles", "editor"], ["update", "taro", "--name", "taro2"]]) {
+      err.length = 0;
+      await expect(run("users", ...args), args.join(" ")).rejects.toThrow(/^exit 2$/);
+      expect(err.join(""), args.join(" ")).toContain(UPGRADE);
+      expect(err.join(""), args.join(" ")).not.toContain("TypeError");
+    }
+    expect(out.join("")).toBe("");
+    await expect(usersAdd(s.client, "hanako", "editor")).rejects.toThrow(UPGRADE);
+    await expect(usersUpdate(s.client, "taro", { name: "taro2" })).rejects.toThrow(UPGRADE);
+  });
+
   it("users remove sends DELETE without asking; --yes is an unknown option and sends nothing", async () => {
     const s = server({ "DELETE /api/users/hanako": { user: user("hanako", { "*": "contributor" }, { removedAt: "t" }) } });
     vi.stubGlobal("fetch", s.fetchImpl);

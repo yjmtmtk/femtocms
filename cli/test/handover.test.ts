@@ -209,6 +209,21 @@ describe("keys create --invite", () => {
     expect((e as Error).message).not.toContain(NEW_KEY);
   });
 
+  it("--invite on a Worker older than 0.36.0 (users without roles) says to run femtocms upgrade and makes no ticket", async () => {
+    const calls: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/api/users") return Response.json({ items: [{ id: "u_hana00000001", name: "Hana", role: "contributor", collections: null, removedAt: null }] });
+      return Response.json({ error: { code: "not_found", message: "no" } }, { status: 404 });
+    }) as typeof fetch;
+    const client = new FemtoClient({ url: "https://cms.example.com/", key: OWNER_KEY }, fetchImpl);
+    await expect(keysCreate(client, "hana", { invite: true })).rejects.toThrow(
+      "This site's Worker is older than 0.36.0 and answers without role tables. Run femtocms upgrade, then run this again",
+    );
+    expect(calls).toEqual(["GET /api/users"]);
+  });
+
   it("--website without --invite, or not an absolute http(s) URL, fails before any request", async () => {
     const s = server();
     await expect(keysCreate(s.client, "Hana", { website: "https://cafe.example.com" })).rejects.toThrow("--website is only used with --invite");

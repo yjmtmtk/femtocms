@@ -4,7 +4,7 @@ import { ApiError, type FemtoClient } from "../client";
 import { noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { loadConfig, saveConfig } from "../config";
 import { humanList, print } from "../output";
-import { clientFor, collect, connectionFor, guarded, isJson, messageOption } from "./shared";
+import { clientFor, collect, connectionFor, guarded, isJson, messageOption, rolesOf } from "./shared";
 import { VERSION } from "../../../worker/src/version";
 import { handoverMessage, isWebsiteUrl } from "../../../worker/src/core/handover";
 import { topRole, type RoleTable } from "../../../worker/src/core/roles";
@@ -137,7 +137,7 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
       hint: noSuchUserHint(user, found ? found.name : null),
     });
   }
-  const top = topRole(found.roles);
+  const top = topRole(rolesOf(found));
   if (top === "reader") {
     throw new ApiError(400, "bad_request", `${found.name} is a reader, and readers cannot use MCP, so there is no handover message`, {
       hint: "Use this key on a server and read through the HTTP API.",

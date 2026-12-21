@@ -2,7 +2,7 @@ import { Option, type Command } from "commander";
 import type { FemtoClient } from "../client";
 import { humanList, print } from "../output";
 import { canManageUser, formatRolesArg, parseRolesArg, type RoleTable } from "../../../worker/src/core/roles";
-import { clientFor, guarded, isJson, messageOption } from "./shared";
+import { clientFor, guarded, isJson, messageOption, rolesOf } from "./shared";
 
 /** A user as the server answers it: one role table (`"*"` for every other collection), the invite permission, and who invited them. */
 export interface UserRecord {
@@ -34,6 +34,8 @@ async function readUsers(client: FemtoClient): Promise<{ me: { id: string; name:
     client.request<{ items: UserRecord[] }>("GET", "/api/users"),
     client.request<{ items: { user: { id: string }; revokedAt: string | null }[] }>("GET", "/api/keys"),
   ]);
+  // A Worker older than 0.36.0 answers without role tables: say to upgrade before anything reads them.
+  for (const u of [me.user, ...items]) rolesOf(u);
   const active = new Map<string, number>();
   for (const k of keys.items) if (!k.revokedAt) active.set(k.user.id, (active.get(k.user.id) ?? 0) + 1);
   const actor = { id: me.user.id, roles: table(me.user.roles), canInvite: me.user.canInvite };
@@ -52,7 +54,9 @@ async function readUsers(client: FemtoClient): Promise<{ me: { id: string; name:
  */
 export async function usersAdd(client: FemtoClient, name: string, roles: string, canInvite?: boolean): Promise<{ user: UserRecord; restored: boolean }> {
   const body = { name, roles: parseRolesArg(roles), ...(canInvite ? { canInvite: true } : {}) };
-  return client.request("POST", "/api/users", { json: body });
+  const r = await client.request<{ user: UserRecord; restored: boolean }>("POST", "/api/users", { json: body });
+  rolesOf(r.user);
+  return r;
 }
 
 /**
@@ -68,7 +72,9 @@ export async function usersUpdate(
   if (o.independent) body.invitedBy = null;
   if (o.name !== undefined) body.name = o.name;
   if (Object.keys(body).length === 0) throw new Error("Give --roles, --can-invite, --no-can-invite, --independent or --name");
-  return client.request("PATCH", userPath(name), { json: body });
+  const r = await client.request<{ user: UserRecord; widerInvitees?: string[] }>("PATCH", userPath(name), { json: body });
+  rolesOf(r.user);
+  return r;
 }
 
 /** Removes the user and revokes their keys, without asking (like MCP remove_user): `users add <name>` brings them back. */

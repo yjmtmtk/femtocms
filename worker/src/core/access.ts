@@ -226,6 +226,12 @@ export function isDelegate(ctx: Ctx): boolean {
 export function requirePeopleCaller(ctx: Ctx): void {
   if (canManagePeople(ctx.role) || isDelegate(ctx)) return;
   if (ctx.role === "public") throw authRequired();
+  // A child key with its own table: its role is at most editor and canInvite reads false, whatever its user may do.
+  if (ctx.user?.keyRoles != null) {
+    throw new FemtoError("forbidden", "A child key with its own roles never invites or manages people", {
+      hint: "A child key made with roles never invites, whatever your own rights. If you may invite, use your own key or a child key made without roles.",
+    });
+  }
   throw new FemtoError("forbidden", "This operation requires the manager or admin role", {
     hint: "Ask a manager or admin to do this, or to give you the invite permission.",
   });
@@ -245,10 +251,12 @@ export function requireUnrestrictedKey(ctx: Ctx): void {
   });
 }
 
-/** A child key manages no keys, its own or anyone else's; it may still invite people (a people action). */
+/** A child key manages no keys, its own or anyone else's; one without a table of its own may still invite people (a people action). */
 const refuseChildKeyManagement = (ctx: Ctx): void =>
   refuseChildKey(ctx, "A child key cannot manage keys",
-    "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API; a child key may still invite people. An app connected through an MCP sign-in page holds a child key.");
+    "Use your own key, not an app's: manage keys from a terminal (femtocms keys) or with your own key over the HTTP API" +
+      (ctx.user?.keyRoles != null ? ". A child key made with roles never invites people either." : "; a child key may still invite people.") +
+      " An app connected through an MCP sign-in page holds a child key.");
 
 /**
  * The caller may manage its own keys (rotate, own child keys, own list, own revoke): a key caller, not a submitter, with a

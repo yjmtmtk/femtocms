@@ -57,8 +57,8 @@ const isSiteRole = (r: TableRole | undefined) => r === "admin" || r === "manager
 const isWorkRole = (r: TableRole | undefined) => r === "reader" || r === "contributor" || r === "editor";
 
 /** Checks a role table (spec: Valid tables). Returns it in the stored order; else `validation_failed` with issues on `roles` / `roles.<key>`. */
-export function checkedRoles(input: unknown): RoleTable {
-  const fail = (issues: Issue[]) => invalid(issues, "Invalid roles", ROLES_HINT);
+export function checkedRoles(input: unknown, hint = ROLES_HINT): RoleTable {
+  const fail = (issues: Issue[]) => invalid(issues, "Invalid roles", hint);
   if (!isObject(input)) throw fail([{ path: "roles", message: "roles must be an object of collection names (or \"*\") to roles", received: input }]);
   const entries = Object.entries(input) as [string, TableRole][];
   if (entries.length === 0) throw fail([{ path: "roles", message: "roles needs at least one entry" }]);
@@ -177,13 +177,17 @@ export function effectiveTable(
 
 const KEY_TABLE_ROLES: readonly TableRole[] = ["reader", "contributor", "editor", "visitor"];
 
+/** The hint of an invalid child key table: only what a child key takes (no admin, manager or submitter). */
+const KEY_TABLE_HINT =
+  'A child key\'s table names collections and an optional "*" set to reader, contributor or editor (visitor takes one collection out of "*"), no wider than yours: {"*": "reader"} or {"*": "reader", "payroll": "visitor"}. Leave roles out for your own rights.';
+
 /** Checks a child key's table: a valid table of reader, contributor, editor and visitor only. Else `validation_failed` with an issue per offending key. */
 export function checkedKeyRoles(input: unknown): RoleTable {
-  const table = checkedRoles(input);
+  const table = checkedRoles(input, KEY_TABLE_HINT);
   const issues: Issue[] = Object.entries(table)
     .filter(([, v]) => !KEY_TABLE_ROLES.includes(v))
     .map(([k, v]) => ({ path: `roles.${k}`, message: "a child key's table takes reader, contributor, editor and visitor", received: v }));
-  if (issues.length) throw invalid(issues, "Invalid roles", ROLES_HINT);
+  if (issues.length) throw invalid(issues, "Invalid roles", KEY_TABLE_HINT);
   return table;
 }
 

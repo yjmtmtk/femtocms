@@ -106,6 +106,39 @@ describe("child keys with a narrower table", () => {
     expect(none.info.roles).toBeNull();
   });
 
+  it("an invalid child table's hint lists only what a child key takes", async () => {
+    const mia = await userKey("manager", "mia");
+    const hint = 'A child key\'s table names collections and an optional "*" set to reader, contributor or editor (visitor takes one collection out of "*"), no wider than yours: {"*": "reader"} or {"*": "reader", "payroll": "visitor"}. Leave roles out for your own rights.';
+    for (const roles of [{ "*": "manager" }, { "*": "admin" }, { news: "submitter" }, { payroll: "visitor" }, {}, { news: "owner" }]) {
+      const e = await errorOfRes(await child(mia, { label: "app", roles }));
+      expect(e, JSON.stringify(roles)).toMatchObject({ status: 422, code: "validation_failed", hint });
+    }
+  });
+
+  it("a child key with its own table is told it never invites; a plain child key may still invite", async () => {
+    const root = await userKey({ "*": "editor" }, "hana", "u_hana", { canInvite: true });
+    const { key } = await json(await child(root, { label: "report", roles: { "*": "reader" } }));
+    const narrowedPeople = {
+      code: "forbidden", message: "A child key with its own roles never invites or manages people",
+      hint: "A child key made with roles never invites, whatever your own rights. If you may invite, use your own key or a child key made without roles.",
+    };
+    expect(await errorOfRes(await api("POST", "/api/users", { key, body: { name: "kai", roles: { news: "contributor" } } })))
+      .toEqual({ status: 403, ...narrowedPeople });
+    await created("POST", "/api/users", { name: "kai", roles: { news: "contributor" } }, root);
+    expect(await errorOfRes(await api("POST", "/api/users/kai/keys", { key, body: { invitation: true } })))
+      .toEqual({ status: 403, ...narrowedPeople });
+    const keys = await errorOfRes(await child(key, { label: "sub" }));
+    expect(keys).toMatchObject({ status: 403, message: "A child key cannot manage keys" });
+    expect(keys.hint).not.toMatch(/may still invite/);
+    expect(keys.hint).toMatch(/A child key made with roles never invites people either/);
+    // A plain child key of the same user: the old hint, and it invites.
+    const { key: plain } = await json(await child(root, { label: "app" }));
+    const plainKeys = await errorOfRes(await child(plain, { label: "sub" }));
+    expect(plainKeys).toMatchObject({ status: 403, message: "A child key cannot manage keys" });
+    expect(plainKeys.hint).toMatch(/a child key may still invite people/);
+    expect((await api("POST", "/api/users", { key: plain, body: { name: "lea", roles: { news: "contributor" } } })).status).toBe(201);
+  });
+
   it("roles on a plain key or an invitation is refused", async () => {
     await userKey({ news: "editor" }, "hana");
     const before = await keyCount();

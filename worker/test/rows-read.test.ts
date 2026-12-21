@@ -225,7 +225,8 @@ describe("rows read by media serving", () => {
 
 // Measured locally (0.31.0): the four cases read 51, 205, 205 and 51 rows (before the scoped branches and the forced
 // unscoped walk: 94,755, 48,506, 73,006 and 51); a 100-collection scope 355 (902 with every filter), a target 10, a scope
-// on a site without public files 155.
+// on a site without public files 155. 0.37.0: a "*" read probes the collections name index once per walked row with a
+// collection (only collections that still exist count): an unscoped editor reads 102 rows for a 50-row page (51 before).
 describe("rows read by the activity log (50,000 rows)", () => {
   /**
    * A year's log in one statement, a row a minute, by share of every 1,000: 5% user, key and site rows, 1% in "small",

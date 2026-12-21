@@ -229,7 +229,9 @@ function unionAll(selects: string[]): string {
  * is readable: its own rows, collection rows, entry rows of an entry that exists (live or trashed) and is published or its
  * own, and media rows of a file it may open (mediaOpenSql). A delegate (canInvite) also sees the user and key rows whose
  * target is one of the users they invited (now: an invitee made independent leaves the view, past rows too) or such a user's
- * key, without keyId or connection.
+ * key, without keyId or connection. Through "*" only collections that still exist (live or in the trash) count: a collection
+ * deleted for good leaves no row to say it was restricted, so its rows show only to a table (the user's or the key's own)
+ * that names it.
  *
  * A manager (and an admin on a child key, on every channel) sees every row, but a key row only when the key's user is in
  * their reach or the key is their own, and keyId and connection only when the row's caller is in their reach or (own rows)
@@ -352,6 +354,15 @@ export async function listActivity(
       staff.push(set.except.length
         ? `(a.collection IS NULL OR (a.collection <> '' AND a.collection NOT IN (SELECT value FROM json_each(${param(JSON.stringify(set.except))}))))`
         : "(a.collection IS NULL OR a.collection <> '')");
+      // "*" reaches only collections that still exist, live or in the trash: a collection deleted for good leaves no row to
+      // say it was restricted. A name the user's or the key's own table writes keeps the rule above. One probe of the
+      // collections name index per row with a collection.
+      if (ctx.user) {
+        const u = ctx.user;
+        const named = [...new Set([...Object.keys(u.storedRoles), ...Object.keys(u.keyRoles ?? {})])].filter((n) => n !== "*").sort();
+        const kept = named.length ? `a.collection IN (SELECT value FROM json_each(${param(JSON.stringify(named))})) OR ` : "";
+        staff.push(`(a.collection IS NULL OR ${kept}EXISTS (SELECT 1 FROM collections c WHERE c.name = a.collection))`);
+      }
       if (hasBand) staff.push(bandWalk());
       where = walk();
     } else if (params.target !== undefined) {

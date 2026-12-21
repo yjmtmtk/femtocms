@@ -136,8 +136,12 @@ role. Only an entry that names the collection gives one.
   entry in a hidden collection, written into a field that targets another collection, is refused with
   `referenced entry belongs to "hr-files"`: it needs an entry id the caller already holds (ids are random). (d) The log
   rows about the caller's own user keep the table as it was written, so a `user.update` row's `detail.roles` may name a
-  collection the caller no longer reaches. (e) The log rows of a restricted collection deleted for good (the trash emptied)
-  stay visible to `"*"` staff: no collection row is left to mark the name restricted.
+  collection the caller no longer reaches. (e) Decided (owner, 12-21, option A), no longer a residual: a collection deleted for good (the trash emptied)
+  leaves no row to mark its name restricted, so a work role that comes only from `"*"` does not see the log rows of a
+  collection that no longer exists (neither live nor in the trash). Admins and managers see every row; a caller whose table
+  (the user's or the key's own) names the collection keeps what the rules give it there; rows not about a collection (users,
+  keys, site, public files) are unchanged. Accepted: the history of an ordinary collection deleted for good also leaves the
+  view of `"*"` editors and contributors. Cost: one probe of the collections name index per walked row, no new statement.
 - **Never wider (delegated invites, and child keys in item 6).** Both tables are expanded before `widerKeys` compares them.
   A delegate with `{"*": "editor"}` cannot give `{"hr-files": "reader"}` when `hr-files` is restricted
   (`Wider than yours in: hr-files (reader; you are visitor).`), and an invitee's `"*"` never reaches a restricted collection,

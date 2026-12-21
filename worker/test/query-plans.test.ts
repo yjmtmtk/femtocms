@@ -298,6 +298,8 @@ describe("activity log plans", () => {
     const all = await activityPlan(contributor());
     expect(all).toMatch(/SCAN a USING INDEX activity_at/);
     expect(all).not.toMatch(/activity_target|TEMP B-TREE/);
+    // "*" reaches only collections that still exist: one probe of the collections name index per row (0.37.0).
+    expect(all).toMatch(/SEARCH c USING COVERING INDEX sqlite_autoindex_collections_\d \(name=\?\)/);
     expect(await activityPlan(contributor(), { since: "2026-12-01" })).toMatch(/SEARCH a USING INDEX activity_at \(at>\?\)/);
     const collection = await activityPlan(contributor(), { collection: "news" });
     expect(collection).toMatch(/SEARCH a USING INDEX activity_collection \(collection=\?\)/);

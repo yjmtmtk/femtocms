@@ -420,6 +420,12 @@
       "version": "0.37.0",
       "render": false,
       "php": false,
+      "text": "Contributors and editors whose role comes from `\"*\"` no longer see the log rows of a collection deleted for good (the trash emptied). To keep a collection's history readable to someone after it is gone, name it in their table, or read the log as a manager or admin."
+    },
+    {
+      "version": "0.37.0",
+      "render": false,
+      "php": false,
       "text": "CLI output: `keys list` shows `expired`; `media upload` of a private file (and `media replace` or `media copy --private` of one) no longer prints the signed link, which is `media url <id>`; `keys create --invite --json` gains `ticket`, the only place the ticket is printed as a field. Scripts that parsed the human output may need a look."
     }
   ]

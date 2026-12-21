@@ -280,9 +280,16 @@ describe("reading the log", () => {
   });
 
   describe("contributors and editors see the rows of what they may read", () => {
-    /** One row of each kind, by the owner through a key, with a message, oldest first; a pre-0.31 '' media row in the middle. */
+    /**
+     * One row of each kind, by the owner through a key, with a message, oldest first; a pre-0.31 '' media row in the middle.
+     * Its collections exist ("*" reaches only those, live or trashed): news and pages live, secret in the trash.
+     */
     const seed = async () => {
       await seedUser("u_owner", "owner", "admin");
+      await env.DB.prepare(
+        "INSERT INTO collections (id, name, kind, fields, created_at, updated_at, deleted_at) VALUES " +
+          "('c_news', 'news', 'list', '[]', ?1, ?1, NULL), ('c_pages', 'pages', 'list', '[]', ?1, ?1, NULL), ('c_secret', 'secret', 'list', '[]', ?1, ?1, ?1)",
+      ).bind("2026-12-01T00:00:00.000Z").run();
       const by = (at: string) => ({ ...as(owner(), at, testKey("k_own", "cli")), message: "why" });
       const rows: ActivityRow[] = [
         { action: "entry.create", targetType: "entry", targetId: "e_news", collection: "news" },
@@ -314,6 +321,23 @@ describe("reading the log", () => {
       expect((await read({ limit: 3 }, ed()))).toMatchObject({ hasMore: true, nextOffset: 3 });
       // A contributor reads a row only when its target is readable (activity-own.test.ts): none of these entries and files exist.
       expect(await shown(userCtx("contributor", "u_co", "co"))).toEqual(["media.update m_pub null", "collection.update c_pages pages"]);
+    });
+
+    it('a "*" role reads no row of a collection that no longer exists, unless the user\'s or the key\'s own table names it', async () => {
+      await seed();
+      await log(as(owner(), "2026-12-18T00:00:00.000Z"), { action: "collection.create", targetType: "collection", targetId: "c_gone", collection: "gone" });
+      const gone = async (ctx: Ctx) => (await shown(ctx)).filter((s) => s.endsWith(" gone"));
+      for (const ctx of [ed(), userCtx("contributor", "u_co", "co")]) {
+        expect(await gone(ctx)).toEqual([]);
+        expect(await shown(ctx, { collection: "gone" })).toEqual([]);
+        expect(await shown(ctx, { target: "c_gone" })).toEqual([]);
+      }
+      expect(await gone(userCtx({ "*": "editor", gone: "editor" }, "u_ed", "ed"))).toEqual(["collection.create c_gone gone"]);
+      expect(await gone(userCtx({ "*": "contributor", gone: "contributor" }, "u_co", "co"))).toEqual(["collection.create c_gone gone"]);
+      // A name in the key's own table is named too; a name the tables lower below contributor stays out.
+      expect(await gone(userCtx({ "*": "editor" }, "u_ed", "ed", null, { keyRoles: { "*": "editor", gone: "editor" } }))).toEqual(["collection.create c_gone gone"]);
+      expect(await gone(userCtx({ "*": "editor", gone: "reader" }, "u_ed", "ed"))).toEqual([]);
+      for (const ctx of [userCtx({ gone: "editor" }, "u_ed", "ed"), mia(), owner()]) expect(await gone(ctx)).toEqual(["collection.create c_gone gone"]);
     });
 
     it("scoped: its collections' rows and public files, never another collection's private files", async () => {

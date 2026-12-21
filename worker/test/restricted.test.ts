@@ -286,6 +286,48 @@ describe("restricted collections", () => {
     await seesNothing();
   });
 
+  it('"*" staff read no log row of a collection deleted for good, restricted or not; a table that names it, a manager and an admin do', async () => {
+    const ed = await userKey({ "*": "editor" }, "ed");
+    const co = await userKey({ "*": "contributor" }, "co");
+    const named = await userKey({ "*": "editor", "hr-files": "editor", memo: "editor" }, "named");
+    const scoped = await userKey({ "hr-files": "editor", memo: "contributor" }, "scoped");
+    const manager = await userKey({ "*": "manager" }, "mia");
+    await created("POST", "/api/memo", { data: { title: "m" }, status: "published" });
+    await created("POST", "/api/collections", { name: "kept", fields: [title] });
+    await created("POST", "/api/kept", { data: { title: "k" }, status: "published" });
+    // hr-files (restricted) and memo (ordinary) are deleted for good; kept only goes to the trash.
+    for (const name of ["hr-files", "memo"]) expect((await api("DELETE", `/api/collections/${name}`, { key: K })).status).toBeLessThan(300);
+    expect((await api("DELETE", "/api/trash", { key: K })).status).toBe(200);
+    expect((await api("DELETE", "/api/collections/kept", { key: K })).status).toBeLessThan(300);
+
+    type Row = { collection: string | null; targetType: string; targetId: string | null };
+    const log = async (key: string, query = "") => (await json(await api("GET", `/api/activity?limit=200${query}`, { key }))).items as Row[];
+    const of = (rows: Row[], name: string) => rows.filter((r) => r.collection === name);
+    for (const key of [ed, co]) {
+      const rows = await log(key);
+      expect(of(rows, "hr-files")).toEqual([]);
+      expect(of(rows, "memo")).toEqual([]);
+      expect(rows.some((r) => r.targetId === hrId)).toBe(false);
+      // A collection in the trash and a live one keep the current rules; rows about users and keys too (the caller's own key).
+      expect(of(rows, "kept").length).toBeGreaterThan(0);
+      expect(of(rows, "news").length).toBeGreaterThan(0);
+      expect(rows.some((r) => r.targetType === "key")).toBe(true);
+      // Every filter reads the same rule: a collection filter, a target filter.
+      expect(await log(key, "&collection=hr-files")).toEqual([]);
+      expect(await log(key, "&collection=memo")).toEqual([]);
+      expect(await log(key, `&target=${hrId}`)).toEqual([]);
+      expect((await log(key, "&collection=kept")).length).toBeGreaterThan(0);
+    }
+    // A table that names the collection keeps what the current rules give for it, "*" or not; a manager and an admin see everything.
+    for (const key of [named, scoped, manager, K]) {
+      const rows = await log(key);
+      expect(of(rows, "hr-files").some((r) => r.targetId === hrId), key).toBe(true);
+      expect(of(rows, "memo").length, key).toBeGreaterThan(0);
+      expect((await log(key, `&target=${hrId}`)).length, key).toBeGreaterThan(0);
+    }
+    expect(of(await log(named), "kept").length).toBeGreaterThan(0);
+  });
+
   it('switching restricted off opens it to "*" at the next request', async () => {
     const reader = await userKey({ "*": "reader" }, "rea");
     expect((await api("GET", "/api/hr-files", { key: reader })).status).toBe(404);

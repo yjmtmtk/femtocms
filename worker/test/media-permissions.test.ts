@@ -373,8 +373,8 @@ describe("a scoped user's media rights are a contributor's", () => {
       code: "forbidden",
       issues: [
         { path: "ids[0]", message: "used by news/n1", received: mixed },
-        { path: "ids[0]", message: "used by 2 entries in other collections", received: mixed },
-        { path: "ids[1]", message: "used by an entry in another collection", received: onlyOut },
+        { path: "ids[0]", message: "used by 2 entries you cannot read", received: mixed },
+        { path: "ids[1]", message: "used by an entry you cannot read", received: onlyOut },
         { path: "ids[2]", message: "used by news/n2", received: onlyIn },
       ],
     });
@@ -400,7 +400,7 @@ describe("a scoped user's media rights are a contributor's", () => {
     expect(err).toMatchObject({
       code: "forbidden",
       issues: [
-        { path: "ids[0]", message: "used by an entry in another collection", received: inDraft },
+        { path: "ids[0]", message: "used by an entry you cannot read", received: inDraft },
         { path: "ids[1]", message: "used by news/n4", received: inNews },
       ],
     });
@@ -411,7 +411,7 @@ describe("a scoped user's media rights are a contributor's", () => {
     const restore = await restoreFromTrash(t(), inDraft).catch((e: unknown) => e);
     expect(restore).toMatchObject({
       code: "forbidden",
-      message: `A contributor can restore only media no entry uses (${inDraft} is used by an entry in another collection)`,
+      message: `A contributor can restore only media no entry uses (${inDraft} is used by an entry you cannot read)`,
     });
   });
 
@@ -423,7 +423,7 @@ describe("a scoped user's media rights are a contributor's", () => {
     const err = await restoreFromTrash(scopedEditor(), outside).catch((e: unknown) => e);
     expect(err).toMatchObject({
       code: "forbidden",
-      message: `An editor in some collections can restore only media no entry uses (${outside} is used by an entry in another collection)`,
+      message: `An editor in some collections can restore only media no entry uses (${outside} is used by an entry you cannot read)`,
     });
     expect(noText(err)).not.toMatch(/products|secret/);
     await expect(restoreFromTrash(scopedEditor(), inside)).rejects.toMatchObject({
@@ -442,8 +442,8 @@ describe("a scoped user's media rights are a contributor's", () => {
     expect(err).toMatchObject({
       code: "conflict",
       issues: [
-        { path: "ids[0]", message: "mentioned by 2 entries in other collections", received: id },
-        { path: "ids[0]", message: "mentioned by a field default in another collection", received: id },
+        { path: "ids[0]", message: "mentioned by 2 entries you cannot read", received: id },
+        { path: "ids[0]", message: "mentioned by a field default you cannot read", received: id },
         { path: "ids[1]", message: "mentioned by news/n4", received: shown },
       ],
     });

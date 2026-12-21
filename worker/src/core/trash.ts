@@ -8,7 +8,7 @@ import type { Ctx } from "./context";
 import { canRead, changedWhileSaving, readFacts } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
-import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
+import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn, unnamedUses } from "./media-delete";
 import { entryTitle } from "./revisions";
 import { assertRoleIn, collectionsAtLeast, collectionsSql, holderReadable, readsAsUnknown, roleIn } from "./role-table";
 import { isStaff } from "./roles";
@@ -273,9 +273,8 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
         .first<{ id: string; slug: string | null; name: string; status: Status; created_by: string | null }>();
       if (use) {
         // Named only where the caller is staff and may read the entry: a reader does not see drafts or trashed entries.
-        const by = !isStaff(roleIn(ctx, use.name)) ? "an entry in another collection"
-          : holderReadable(ctx, use.name)({ status: use.status, createdBy: use.created_by }) ? `${use.name}/${use.slug ?? use.id}`
-          : "an entry you cannot read";
+        const by = isStaff(roleIn(ctx, use.name)) && holderReadable(ctx, use.name)({ status: use.status, createdBy: use.created_by })
+          ? `${use.name}/${use.slug ?? use.id}` : unnamedUses(1, 0)[0];
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media no entry uses (${id} is used by ${by})`, {
           hint: askEditor(ctx),
         });

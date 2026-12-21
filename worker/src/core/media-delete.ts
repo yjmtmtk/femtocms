@@ -350,22 +350,18 @@ async function purgeMedia(
   return rows.map((r) => r.id);
 }
 
-/**
- * What a caller is told of uses it may not name: a count, with no collection name and no slug. Entries and defaults in
- * collections where it is not staff, then entries of a collection it is staff in that it cannot read (another's draft).
- */
-function unnamedUses(entries: number, defaults: number, unread: number): string[] {
+/** What a caller is told of uses it may not name: a count, with no collection name and no slug. */
+export function unnamedUses(entries: number, defaults: number): string[] {
   const out: string[] = [];
-  if (entries) out.push(entries === 1 ? "an entry in another collection" : `${entries} entries in other collections`);
-  if (defaults) out.push(defaults === 1 ? "a field default in another collection" : `${defaults} field defaults in other collections`);
-  if (unread) out.push(unread === 1 ? "an entry you cannot read" : `${unread} entries you cannot read`);
+  if (entries) out.push(entries === 1 ? "an entry you cannot read" : `${entries} entries you cannot read`);
+  if (defaults) out.push(defaults === 1 ? "a field default you cannot read" : `${defaults} field defaults you cannot read`);
   return out;
 }
 
 /**
  * Every entry (live or trashed), revision and collection definition that mentions one of these ids, as names per id:
  * "collection/slug", "a revision of collection/slug", "collection name (field default)". Uses in collections where the
- * caller has no role are counted, not named (see inOtherCollections).
+ * caller is not staff, and entries it cannot read, are counted, not named (see unnamedUses).
  */
 async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
   const [entries, revisions, collections] = await ctx.db.batch([
@@ -397,22 +393,21 @@ type UseRow = { id: string; slug: string | null; name: string; data: string; sta
  * The names of the rows that mention each of these ids, at most USES_SHOWN per id, each name once. Rows in collections
  * where the caller is not staff (no role, reader or submitter there: drafts, revisions and trashed entries are not theirs to
  * see) are counted (distinct entries, distinct field defaults), and so are entries it cannot read where it is staff (a
- * contributor and another's draft, a revision or trashed entry of one); they are named only by unnamedUses, after the named
+ * contributor and another's draft, a revision or trashed entry of one); they are told only by unnamedUses, after the named
  * ones. `add` takes rows in the order they are to be named; `byId` gives the result.
  */
 function namedUses(ctx: Ctx, ids: string[]) {
   const uses = new Map<string, string[]>();
-  const elsewhere = { entry: new Map<string, Set<string>>(), default: new Map<string, Set<string>>(), unread: new Map<string, Set<string>>() };
+  const unread = { entry: new Map<string, Set<string>>(), default: new Map<string, Set<string>>() };
   return {
     add<R extends UseRow>(rows: R[], label: (r: R) => string, kind: "entry" | "default"): void {
       for (const r of rows) {
         for (const id of ids) {
           if (!r.data.includes(id)) continue;
-          const count = !isStaff(roleIn(ctx, r.name)) ? kind
-            : r.status && !holderReadable(ctx, r.name)({ status: r.status, createdBy: r.created_by ?? null }) ? "unread"
-            : null;
-          if (count) {
-            elsewhere[count].set(id, (elsewhere[count].get(id) ?? new Set()).add(r.id));
+          const hidden = !isStaff(roleIn(ctx, r.name)) ||
+            (r.status !== undefined && !holderReadable(ctx, r.name)({ status: r.status, createdBy: r.created_by ?? null }));
+          if (hidden) {
+            unread[kind].set(id, (unread[kind].get(id) ?? new Set()).add(r.id));
             continue;
           }
           const names = uses.get(id) ?? [];
@@ -423,10 +418,8 @@ function namedUses(ctx: Ctx, ids: string[]) {
       }
     },
     byId(): Map<string, string[]> {
-      for (const id of new Set([...elsewhere.entry.keys(), ...elsewhere.default.keys(), ...elsewhere.unread.keys()])) {
-        uses.set(id, [...(uses.get(id) ?? []), ...unnamedUses(
-          elsewhere.entry.get(id)?.size ?? 0, elsewhere.default.get(id)?.size ?? 0, elsewhere.unread.get(id)?.size ?? 0,
-        )]);
+      for (const id of new Set([...unread.entry.keys(), ...unread.default.keys()])) {
+        uses.set(id, [...(uses.get(id) ?? []), ...unnamedUses(unread.entry.get(id)?.size ?? 0, unread.default.get(id)?.size ?? 0)]);
       }
       return uses;
     },

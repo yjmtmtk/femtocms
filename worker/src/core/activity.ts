@@ -1,4 +1,4 @@
-import { assertStaff } from "./access";
+import { assertStaff, isDelegate } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { capsOf } from "./plan";
@@ -218,7 +218,9 @@ function unionAll(selects: string[]): string {
  * A contributor or editor sees the rows of collections where it is a contributor or editor (collectionsAtLeast): entry and
  * collection rows of those collections, and media rows of public files (collection NULL) or of files private to those
  * collections; never user, key or site rows, never the '' rows of files gone before 0.31.0 (their collection is unknown),
- * and never keyId or connection.
+ * and never keyId or connection. A delegate (canInvite) also sees the user and key rows whose target is one of the users they
+ * invited (now: an invitee made independent leaves the view, past rows too) or such a user's key, still without keyId or
+ * connection.
  *
  * A manager (and an admin on a child key, on every channel) sees every row, but a key row (key.create, key.revoke, key.connect, key.update,
  * key.refuse, key.redeem, key.reuse, key.rotate) only when the key's user is in their reach, and keyId and connection
@@ -228,7 +230,7 @@ export async function listActivity(
   ctx: Ctx, params: ActivityParams,
 ): Promise<{ items: ActivityItem[]; limit: number; offset: number; hasMore: boolean; nextOffset?: number }> {
   assertStaff(ctx);
-  const where: string[] = [];
+  let where: string[] = [];
   // Numbered parameters: a read by branches repeats the filters in every branch, and D1 takes at most 100 bound values.
   const binds: unknown[] = [];
   const param = (value: unknown): string => `?${binds.push(value)}`;
@@ -284,33 +286,47 @@ export async function listActivity(
     // the plan (it would read every such row and sort them); a target filter still uses it.
     keyId = "NULL";
     connection = "NULL";
-    where.push("+a.target_type IN ('entry', 'collection', 'media')");
+    const filters = [...where];
+    const staff = ["+a.target_type IN ('entry', 'collection', 'media')"];
+    // A delegate also reads the user and key rows of the users they invited now (call: what a delegate reads).
+    let invitees: string | null = null;
+    if (isDelegate(ctx)) {
+      const id = param(ctx.user!.id);
+      invitees = `((a.target_type = 'user' AND a.target_id IN (SELECT id FROM users WHERE invited_by = ${id})) OR ` +
+        `(a.target_type = 'key' AND a.target_id IN (SELECT k.id FROM keys k JOIN users u ON u.id = k.user_id WHERE u.invited_by = ${id})))`;
+    }
+    /** The terms of a read that is not split in branches: the staff rows, or (a delegate) those or the invitees' rows. */
+    const walk = (): string[] => (invitees ? [...filters, `((${staff.join(" AND ")}) OR ${invitees})`] : [...filters, ...staff]);
     // The rows of collections where the caller is a contributor or editor (call 8: a reader entry names no drafts), and public files.
     const set = collectionsAtLeast(ctx, "contributor");
     if (set.all) {
       // Walks activity_at, skipping the few rows it may not see ('' and the collections below contributor).
-      where.push(set.except.length
+      staff.push(set.except.length
         ? `(a.collection IS NULL OR (a.collection <> '' AND a.collection NOT IN (SELECT value FROM json_each(${param(JSON.stringify(set.except))}))))`
         : "(a.collection IS NULL OR a.collection <> '')");
+      where = walk();
     } else if (params.target !== undefined) {
       // A target's rows are few, found by activity_target.
-      where.push(`(a.collection IN (SELECT value FROM json_each(${param(JSON.stringify(set.only))})) OR (a.target_type = 'media' AND a.collection IS NULL))`);
+      staff.push(`(a.collection IN (SELECT value FROM json_each(${param(JSON.stringify(set.only))})) OR (a.target_type = 'media' AND a.collection IS NULL))`);
+      where = walk();
     } else {
       // One branch per collection of the set (on activity_collection) and one for public files (on activity_public_media,
       // which the planner would not pick), each reading at most offset + limit + 1 rows newest first: a small collection is
       // never found by walking the whole log. A collection filter never finds a public file's row, so it drops that branch.
-      // A table holds at most 100 distinct names (checkedRoles), so no branch repeats.
+      // A table holds at most 100 distinct names (checkedRoles), so no branch repeats. A delegate's invitees' rows are one
+      // more branch.
       const json = param(JSON.stringify(set.only));
       const bound = param(offset + limit + 1);
-      const branch = (from: string, term: string) => `SELECT * FROM (SELECT a.id, a.at FROM ${from}${whereSql([...where, term])} ${order} LIMIT ${bound})`;
-      union = set.only.map((_, i) => branch("activity a", `a.collection = json_extract(${json}, '$[${i}]')`));
+      const branch = (from: string, terms: string[]) => `SELECT * FROM (SELECT a.id, a.at FROM ${from}${whereSql(terms)} ${order} LIMIT ${bound})`;
+      union = set.only.map((_, i) => branch("activity a", [...filters, ...staff, `a.collection = json_extract(${json}, '$[${i}]')`]));
       if (params.collection === undefined) {
-        union.push(branch("activity a INDEXED BY activity_public_media", "a.target_type = 'media' AND a.collection IS NULL"));
+        union.push(branch("activity a INDEXED BY activity_public_media", [...filters, ...staff, "a.target_type = 'media' AND a.collection IS NULL"]));
       }
+      if (invitees) union.push(branch("activity a", [...filters, invitees]));
       if (union.length === 0) {
         // No collection and a collection filter: nothing to read.
         union = null;
-        where.push("0");
+        where = [...filters, "0"];
       }
     }
   }

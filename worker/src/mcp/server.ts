@@ -18,6 +18,7 @@ import { FemtoError } from "../core/errors";
 import { checkMessage } from "../core/message";
 import { getRevision, listRevisions } from "../core/revisions";
 import { assertRoleIn } from "../core/role-table";
+import { ROLES_MOVED_HINT } from "../core/roles";
 import { scopeOf } from "../core/scope";
 import { checkUploadSource, decodeBase64, listMedia, MAX_MEDIA_LIMIT, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
@@ -152,13 +153,22 @@ function cacheToolList(server: McpServer, key: string): McpServer {
 // Every tool refuses an argument it does not take, by name ("Unrecognized key"), and its schema says so up front
 // (additionalProperties: false), like every HTTP JSON body (assertKnownKeys): a misspelled or removed argument is never dropped quietly. The SDK
 // would wrap a raw shape in an object that strips unknown keys, and would not check a tool without inputSchema at all.
+// A tool that takes roles names the 0.36.0 table when given role or collections, with the hint the HTTP API gives.
 function strictInputs(server: McpServer): McpServer {
   const register = server.registerTool.bind(server);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  server.registerTool = ((name: string, config: any, cb: any) =>
-    register(name, { ...config, inputSchema: z.strictObject(config.inputSchema ?? {}) }, cb)) as McpServer["registerTool"];
+  server.registerTool = ((name: string, config: any, cb: any) => {
+    const shape = config.inputSchema ?? {};
+    return register(name, { ...config, inputSchema: z.strictObject(shape, "roles" in shape ? { error: rolesMoved } : undefined) }, cb);
+  }) as McpServer["registerTool"];
   return server;
 }
+
+/** The refusal of role or collections (before 0.36.0) beside roles: the unknown keys by name, then ROLES_MOVED_HINT. */
+const rolesMoved = (issue: { code?: string; keys?: string[] }): string | undefined =>
+  issue.code === "unrecognized_keys" && issue.keys?.some((k) => k === "role" || k === "collections")
+    ? `Unrecognized key${issue.keys.length > 1 ? "s" : ""}: ${issue.keys.map((k) => `"${k}"`).join(", ")}. ${ROLES_MOVED_HINT}`
+    : undefined;
 
 const collectionName = z.string().describe("Collection name (e.g. \"news\"). Use list_collections to see the names.");
 const entryId = z.string().describe("Entry id (e_...) or slug.");

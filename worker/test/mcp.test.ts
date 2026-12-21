@@ -3,6 +3,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
 import { unavailable } from "../src/core/errors";
+import { ROLES_MOVED_HINT } from "../src/core/roles";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
 import { privateCollection, privateSite, key } from "./fixtures/private";
@@ -839,6 +840,18 @@ describe("roles", () => {
         expect((await call(client, tool, args)).isError, `${tool} ${JSON.stringify(args)}`).toBe(true);
       }
       expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE roles LIKE '%submitter%'").first()).toEqual({ n: 0 });
+      // role and collections are refused by name with the hint HTTP gives (one rule set).
+      for (const [tool, args, key] of [
+        ["invite_user", { user: `${name}5`, role: "editor" }, "role"],
+        ["update_user", { user: name, collections: ["news"] }, "collections"],
+      ] as const) {
+        const r = await call(client, tool, args);
+        expect(r.isError).toBe(true);
+        expect(r.content[0].text).toContain(`Unrecognized key: "${key}"`);
+        expect(r.content[0].text).toContain(ROLES_MOVED_HINT);
+      }
+      // Any other unknown key keeps the plain refusal.
+      expect((await call(client, "update_user", { user: name, colour: "red" })).content[0].text).not.toContain(ROLES_MOVED_HINT);
     }
   });
 

@@ -465,10 +465,17 @@ describe("reading the log", () => {
       expect(await readAfter({ after: all[2]!, limit: 2 })).toMatchObject({ items: [{ id: all[3] }, { id: all[4] }], nextAfter: all[4], hasMore: false });
     });
 
-    it("after beyond the newest row, and on an empty log, gives nextAfter = after", async () => {
+    it("after=0 on an empty log and after = the newest row give nothing; after beyond the newest row is refused", async () => {
       expect(await readAfter({ after: 0 })).toEqual({ items: [], limit: 50, after: 0, nextAfter: 0, hasMore: false });
+      await expect(readAfter({ after: 1 })).rejects.toMatchObject({ code: "bad_request", message: "after 1 is past the newest row (none yet)" });
       await site(as(owner(), NOW), 3);
-      expect(await readAfter({ after: 999999 })).toEqual({ items: [], limit: 50, after: 999999, nextAfter: 999999, hasMore: false });
+      const newest = (await ids()).at(-1)!;
+      expect(await readAfter({ after: newest })).toEqual({ items: [], limit: 50, after: newest, nextAfter: newest, hasMore: false });
+      await expect(readAfter({ after: 999999 })).rejects.toMatchObject({
+        code: "bad_request",
+        message: `after 999999 is past the newest row (${newest})`,
+        hint: "The log was probably started again (a recreated site). Drop the kept value and start again: read without after and go on from the newest row's id, or use after=0.",
+      });
     });
 
     it("rows written between looks appear once, ties in id order", async () => {

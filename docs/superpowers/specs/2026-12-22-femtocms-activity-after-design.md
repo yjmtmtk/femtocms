@@ -62,7 +62,7 @@ rows re-reads the same invisible rows on every look. `after` fixes that with one
   rows, so their gaps already show how many unreadable rows lie between; `nextAfter` adds only the trailing gap (that
   something happened, never where or what). Accepted and documented.
 - **Retention.** Rows older than 365 days are removed as today; an `after` older than the oldest row kept simply
-  continues from the oldest row. An `after` beyond the newest row returns no items and `nextAfter = after`.
+  continues from the oldest row. An `after` beyond the newest row is refused (`400 bad_request`, owner 2026-12-22): it comes from a log started again (a recreated site), and answering nothing would let the caller wait in silence.
 - **CLI.** `femtocms activity --after <id>` prints rows oldest first and, last, `Next: --after <nextAfter>` (and that
   `hasMore` is true when it is). `--json` gives the answer as is. `--after` with `--offset` is refused like the API.
 - **MCP.** `list_activity` gains `after`; the answer includes `nextAfter` and `hasMore`. The instructions add one line:

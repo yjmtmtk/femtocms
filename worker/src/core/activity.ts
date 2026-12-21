@@ -454,13 +454,21 @@ export async function listActivity(ctx: Ctx, params: ActivityParams): Promise<Ac
       `ORDER BY a.id LIMIT ${param(limit)}`;
     const edge = ctx.db
       .prepare(
-        "SELECT e.last, EXISTS (SELECT 1 FROM activity x WHERE x.id > e.last) AS more " +
+        "SELECT e.last, EXISTS (SELECT 1 FROM activity x WHERE x.id > e.last) AS more, (SELECT max(id) FROM activity) AS newest " +
           "FROM (SELECT max(id) AS last FROM (SELECT id FROM activity WHERE id > ?1 ORDER BY id LIMIT ?2)) e",
       )
       .bind(after, windowSize);
     const [pageResult, edgeResult] = await ctx.db.batch([ctx.db.prepare(pageSql).bind(...binds), edge]);
+    const { last, more, newest } = edgeResult!.results[0] as { last: number | null; more: number | null; newest: number | null };
+    // Ids only grow (retention removes the oldest rows), so an `after` past the newest row comes from another log: a site
+    // recreated since the value was kept. Refused, so the caller does not wait in silence until the new log passes it.
+    if (after > (newest ?? 0)) {
+      throw new FemtoError("bad_request", `after ${after} is past the newest row (${newest ?? "none yet"})`, {
+        hint: "The log was probably started again (a recreated site). Drop the kept value and start again: read without after " +
+          "and go on from the newest row's id, or use after=0.",
+      });
+    }
     const items = (pageResult!.results as ActivityDbRow[]).map(item);
-    const { last, more } = edgeResult!.results[0] as { last: number | null; more: number | null };
     if (items.length === limit) {
       const nextAfter = items.at(-1)!.id;
       return { items, limit, after, nextAfter, hasMore: last !== null && (nextAfter < last || more === 1) };

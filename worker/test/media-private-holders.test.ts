@@ -1,6 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { createCollection } from "../src/core/collections";
+import { createCollection, updateCollection } from "../src/core/collections";
 import { createEntry, unpublishEntry, updateEntry } from "../src/core/entries";
 import { bootstrapSql } from "../src/core/key-format";
 import { createPreviewUrl } from "../src/core/preview";
@@ -183,5 +183,138 @@ describe("private files open for those who read an entry holding them", { timeou
     expect(res.status).toBe(200);
     await res.arrayBuffer();
     expect((await SELF.fetch(`${ORIGIN}/media/${s.f.fPub}/pub.pdf`)).status).toBe(404); // the public, as before
+  });
+});
+
+// 0.37.0: learning an id must not open a file. A write may add a file private to the entry's collection only if the writer
+// may open it (a submitter: only its own uploads). Ids the stored data already held, and ids a field default names, stay.
+const NOT_FOUND = "media not found (missing, in the trash, private to another collection, or a file you may not open)";
+const EXPECTED = "a public media id, or one private to this collection";
+
+/**
+ * `minutes` (private: `title` text, `file` file, `files` file multiple, `body` markdown) and the single `memo` (private:
+ * `file` file), the owner key `K` and the keys of `c1` (contributor in both), `ed` (editor in both) and a submitter `sub`
+ * in minutes. Files: `fOwn` (the owner's, private to minutes, held by nothing), `fC1` (c1's), `fSub` (sub's form upload),
+ * `mOwn` (the owner's, private to memo).
+ */
+async function writeSite() {
+  await env.DB.exec(await bootstrapSql(K, "2026-12-01T00:00:00.000Z"));
+  await createCollection(owner(), {
+    name: "minutes", public: false,
+    fields: [
+      { name: "title", type: "text" }, { name: "file", type: "file" }, { name: "files", type: "file", multiple: true },
+      { name: "body", type: "markdown" },
+    ],
+  });
+  await createCollection(owner(), { name: "memo", kind: "single", public: false, fields: [{ name: "file", type: "file" }] });
+  const keys = {
+    c1: await userKey({ minutes: "contributor", memo: "contributor" }, "c1"),
+    ed: await userKey({ minutes: "editor", memo: "editor" }, "ed"),
+    sub: await userKey("submitter", "sub", "u_sub", { collections: ["minutes"] }),
+  };
+  const up = (name: string, by: string, to = "minutes", form = false) =>
+    uploadAs(by, { private: to, bytes: PDF, filename: `${name}.pdf`, form });
+  const f = {
+    fOwn: await up("own", "u_owner"), fC1: await up("c1", "u_c1"), fSub: await up("sub", "u_sub", "minutes", true),
+    mOwn: await up("memo", "u_owner", "memo"),
+  };
+  return { keys, f };
+}
+
+const link = (id: string) => `See [it](/media/${id}/it.pdf).`;
+const issuesOf = async (res: Response) => {
+  const body = await json(res);
+  expect([res.status, body.error?.code]).toEqual([422, "validation_failed"]);
+  return (body.error.issues as { path: string; message: string; received: unknown }[]).map((i) => [i.path, i.message, i.received]);
+};
+const created = async (res: Response) => {
+  const body = await json(res);
+  expect(res.status, JSON.stringify(body)).toBeLessThan(300);
+  return body as { id: string };
+};
+const fileOf = async (key: string, id: string) => (await json(await api("GET", `/api/minutes/${id}`, { key }))).data.file;
+
+describe("a write adds a private file only if the writer may open it", { timeout: 30_000 }, () => {
+  it("a contributor cannot put another's private file id into its own draft", async () => {
+    const { keys, f } = await writeSite();
+    const forms: [Record<string, unknown>, string][] = [
+      [{ file: f.fOwn }, "data.file"], [{ files: [f.fC1, f.fOwn] }, "data.files"], [{ body: link(f.fOwn) }, "data.body"],
+    ];
+    const own = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "mine" } } }))).id;
+    for (const [data, path] of forms) {
+      const one = [[path, NOT_FOUND, f.fOwn]];
+      expect(await issuesOf(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "x", ...data } } }))).toEqual(one);
+      expect(await issuesOf(await api("PATCH", `/api/minutes/${own}`, { key: keys.c1, body: { data } }))).toEqual(one);
+      expect(await issuesOf(await api("POST", "/api/minutes/batch", {
+        key: keys.c1, body: { items: [{ slug: "a", create: true, data: { title: "ok" } }, { slug: "b", create: true, data }, { id: own, data }] },
+      }))).toEqual([[`items[1].${path}`, NOT_FOUND, f.fOwn], [`items[2].${path}`, NOT_FOUND, f.fOwn]]);
+    }
+    // The issue is the one a missing id gets.
+    const res = await api("POST", "/api/minutes", { key: keys.c1, body: { data: { file: f.fOwn } } });
+    expect((await json(res)).error.issues).toEqual([{ path: "data.file", message: NOT_FOUND, expected: EXPECTED, received: f.fOwn }]);
+    const missing = await api("POST", "/api/minutes", { key: keys.c1, body: { data: { file: "m_000000000000" } } });
+    expect((await json(missing)).error.issues).toEqual([{ path: "data.file", message: NOT_FOUND, expected: EXPECTED, received: "m_000000000000" }]);
+    // PUT on a single: creating it, then changing it.
+    expect(await issuesOf(await api("PUT", "/api/memo", { key: keys.c1, body: { data: { file: f.mOwn } } }))).toEqual([["data.file", NOT_FOUND, f.mOwn]]);
+    await created(await api("PUT", "/api/memo", { key: keys.c1, body: { data: {} } }));
+    expect(await issuesOf(await api("PUT", "/api/memo", { key: keys.c1, body: { data: { file: f.mOwn } } }))).toEqual([["data.file", NOT_FOUND, f.mOwn]]);
+    // Revision restore: an editor put fOwn into c1's draft and took it out again; c1 may not bring it back.
+    await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.ed, body: { data: { file: f.fOwn } } }));
+    await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.ed, body: { data: { file: null } } }));
+    const rev = await env.DB.prepare("SELECT id FROM entry_revisions WHERE entry_id = ? AND instr(data, ?) > 0").bind(own, f.fOwn).first<{ id: string }>();
+    const restore = await api("POST", `/api/minutes/${own}/revisions/${rev!.id}/restore`, { key: keys.c1 });
+    expect(await issuesOf(restore)).toEqual([["data.file", NOT_FOUND, f.fOwn]]);
+    // Nothing above was saved; its own upload goes in.
+    expect(await fileOf(keys.c1, own)).toBeUndefined();
+    const ok = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { file: f.fC1, body: link(f.fC1) } } }))).id;
+    expect((await fileOf(keys.c1, ok)).id).toBe(f.fC1);
+    // The editor may restore it.
+    await created(await api("POST", `/api/minutes/${own}/revisions/${rev!.id}/restore`, { key: keys.ed }));
+  });
+
+  it("an id already stored is kept on update", async () => {
+    const { keys, f } = await writeSite();
+    const own = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "mine" } } }))).id;
+    await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.ed, body: { data: { file: f.fOwn, files: [f.fOwn] } } }));
+    await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.c1, body: { data: { title: "renamed" } } }));
+    await created(await api("POST", "/api/minutes/batch", { key: keys.c1, body: { items: [{ id: own, data: { title: "again" } }] } }));
+    expect((await fileOf(keys.c1, own)).id).toBe(f.fOwn);
+  });
+
+  it("an id moved from a field into a Markdown link of the same entry is kept", async () => {
+    const { keys, f } = await writeSite();
+    const own = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "mine" } } }))).id;
+    await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.ed, body: { data: { file: f.fOwn } } }));
+    await created(await api("PATCH", `/api/minutes/${own}`, { key: keys.c1, body: { data: { file: null, body: link(f.fOwn) } } }));
+    const back = await json(await api("GET", `/api/minutes/${own}`, { key: keys.c1 }));
+    expect(back.data.body).toContain(f.fOwn);
+  });
+
+  it("an id from a field default is exempt", async () => {
+    const { keys, f } = await writeSite();
+    await updateCollection(owner(), "minutes", {
+      fields: [
+        { name: "title", type: "text" }, { name: "file", type: "file" }, { name: "files", type: "file", multiple: true },
+        { name: "body", type: "markdown" }, { name: "seal", type: "file", default: f.fOwn },
+      ],
+    });
+    const id = (await created(await api("POST", "/api/minutes", { key: keys.c1, body: { data: { title: "x" } } }))).id;
+    expect((await json(await api("GET", `/api/minutes/${id}`, { key: keys.c1 }))).data.seal.id).toBe(f.fOwn);
+  });
+
+  it("a submitter's draft may name its own upload but not another's", async () => {
+    const { keys, f } = await writeSite();
+    expect(Object.keys(await created(await api("POST", "/api/minutes", { key: keys.sub, body: { data: { title: "a", file: f.fSub } } })))).toEqual(["id"]);
+    expect(await issuesOf(await api("POST", "/api/minutes", { key: keys.sub, body: { data: { title: "b", file: f.fOwn } } })))
+      .toEqual([["data.file", NOT_FOUND, f.fOwn]]);
+  });
+
+  it("an editor adds any file of its collection", async () => {
+    const { keys, f } = await writeSite();
+    const id = (await created(await api("POST", "/api/minutes", {
+      key: keys.ed, body: { data: { file: f.fOwn, files: [f.fC1, f.fSub], body: link(f.fOwn) } },
+    }))).id;
+    expect((await fileOf(keys.ed, id)).id).toBe(f.fOwn);
+    await created(await api("PUT", "/api/memo", { key: keys.ed, body: { data: { file: f.mOwn } } }));
   });
 });

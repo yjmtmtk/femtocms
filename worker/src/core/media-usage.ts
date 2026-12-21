@@ -2,7 +2,7 @@ import { assertStaff, canChangeAnyMedia, limitedMediaWho } from "./access";
 import { logSelect } from "./activity";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
-import { mediaOpenSql } from "./media-access";
+import { MEDIA_ID_IN_TEXT, mediaOpenSql } from "./media-access";
 import { noRecord } from "./message";
 import { canPublish } from "./roles";
 import { collectionsAtLeast, seesDraftsOf } from "./role-table";
@@ -43,13 +43,6 @@ interface PruneRow { id: string; filename: string; size: number; created_at: str
 
 const cutoff = (ctx: Ctx) => new Date(ctx.now().getTime() - PRUNE_MIN_AGE_MS).toISOString();
 
-/**
- * Every place stored text holds the media id format (m_ and 12 of [0-9a-z]), overlaps included: a zero-width match, so
- * a longer token cannot swallow the start of a real id. Ids are compared whole, so another id that shares the first
- * characters is never taken for this one; text that only contains an id (xm_…) counts, as it did, which can keep a
- * file but never prunes one in use.
- */
-const MEDIA_ID_IN_TEXT = /(?=(m_[0-9a-z]{12}))/g;
 /**
  * Scan pages: the first holds 0.15.0's 500 rows; each next one as many rows of the largest size seen so far as fit in
  * `PAGE_CHARS` characters, 500 to `PAGE_MAX` rows, and at most twice the page before. A scan never uses more statements

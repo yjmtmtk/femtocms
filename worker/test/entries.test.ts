@@ -333,8 +333,8 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
     } }).then(() => null, (x) => x);
     expect(err).toMatchObject({ code: "validation_failed" });
     expect((err as { issues: { path: string; message: string }[] }).issues.map((i) => [i.path, i.message])).toEqual([
-      ["data.photos[1]", "media not found (missing, in the trash, or private to another collection)"],
-      ["data.photos[2]", "media not found (missing, in the trash, or private to another collection)"],
+      ["data.photos[1]", "media not found (missing, in the trash, private to another collection, or a file you may not open)"],
+      ["data.photos[2]", "media not found (missing, in the trash, private to another collection, or a file you may not open)"],
       ["data.related[1]", "referenced entry not found (missing or in trash)"],
       ["data.related[2]", 'referenced entry belongs to "albums"'],
       ["data.related[3]", "referenced entry not found (missing or in trash)"],

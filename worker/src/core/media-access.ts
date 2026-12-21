@@ -5,8 +5,11 @@
 // opens named ids private to one collection, whoever asks: a preview's, and the files of an entry already shown to the
 // caller. Anyone else gets the answer of a missing file.
 import type { Ctx } from "./context";
+import { invalid, type Issue } from "./errors";
 import type { MediaRow } from "./media";
-import { collectionsSql, foundBy } from "./role-table";
+import { collectionsSql, foundBy, roleIn } from "./role-table";
+import { canPublish } from "./roles";
+import type { Collection, FieldDef } from "./types";
 
 export const NO_COLLECTION = (name: string) => `There is no collection "${name}"`;
 export const PUBLIC_COLLECTION = (name: string) => `Collection "${name}" is public, so it cannot own private files`;
@@ -21,6 +24,20 @@ export async function privateTargetProblem(ctx: Ctx, name: string): Promise<stri
   if (!c) return NO_COLLECTION(name);
   return c.public ? PUBLIC_COLLECTION(name) : null;
 }
+
+/** The one answer for a media id an entry may not hold or the writer may not add: it never tells which of these it is. */
+export const MEDIA_NOT_FOUND = "media not found (missing, in the trash, private to another collection, or a file you may not open)";
+
+/**
+ * Every place text holds the media id format (m_ and 12 of [0-9a-z]), overlaps included: a zero-width match, so a longer
+ * token cannot swallow the start of a real id. Ids are compared whole, so another id that shares the first characters is
+ * never taken for this one; text that only contains an id (xm_…) counts, which can keep a file but never prunes one in
+ * use. The one scan of prune, usage and the check of what a write adds.
+ */
+export const MEDIA_ID_IN_TEXT = /(?=(m_[0-9a-z]{12}))/g;
+
+/** The media ids `text` mentions anywhere (MEDIA_ID_IN_TEXT). */
+const idsIn = (text: string): Set<string> => new Set([...text.matchAll(MEDIA_ID_IN_TEXT)].map((m) => m[1]!));
 
 export interface OpenSql { sql: string; binds: unknown[] }
 
@@ -106,12 +123,61 @@ export async function findOpenMedia(ctx: Ctx, id: string, opts: { trashed?: bool
     .bind(id, ...open.binds).first<MediaRow>();
 }
 
-/** The ids among `ids` that exist (live or trashed) and that the caller may not open. One query; none for no ids. */
-export async function hiddenMedia(ctx: Ctx, ids: string[]): Promise<Set<string>> {
+/**
+ * The ids among `ids` that exist (live or trashed) and that the caller may not open. One query; none for no ids.
+ * `collection`: only files private to it. `adding`: the caller's own uploads count as openable too, so a submitter may
+ * add the files it uploaded.
+ */
+export async function hiddenMedia(ctx: Ctx, ids: string[], opts: { collection?: string; adding?: boolean } = {}): Promise<Set<string>> {
   if (ids.length === 0) return new Set();
   const open = mediaOpenSql(ctx);
+  const me = opts.adding ? ctx.user?.id ?? null : null;
+  const scope = opts.collection !== undefined ? [opts.collection] : [];
   const { results } = await ctx.db
-    .prepare(`SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?)) AND NOT ${open.sql}`)
-    .bind(JSON.stringify(ids), ...open.binds).all<{ id: string }>();
+    .prepare(
+      `SELECT m.id FROM media m WHERE m.id IN (SELECT value FROM json_each(?))${scope.length ? " AND m.collection = ?" : ""} ` +
+        `AND NOT (${open.sql}${me !== null ? " OR m.created_by = ?" : ""})`,
+    )
+    .bind(JSON.stringify(ids), ...scope, ...open.binds, ...(me !== null ? [me] : [])).all<{ id: string }>();
   return new Set(results.map((r) => r.id));
+}
+
+/** Every `default` of `fields` and of their list sub-fields. */
+const defaultsOf = (fields: FieldDef[]): unknown[] =>
+  fields.flatMap((f) => [...(f.default !== undefined ? [f.default] : []), ...defaultsOf(f.fields ?? [])]);
+
+/**
+ * A write may add a file private to `c` only if the writer may open it (or uploaded it). Each item is one entry's data
+ * before (null for a create) and after the write, and `path`, the prefix of its issue paths ("" for a single write,
+ * "items[<i>]." in a batch). The ids an item adds are those its data mentions anywhere (MEDIA_ID_IN_TEXT) that its stored
+ * data did not and that no field default names (an admin chose those). Nothing to check reads nothing: no added id, a
+ * public collection (it owns no private file), or an editor or above in `c` (every file of `c` opens). A hidden id is
+ * `validation_failed` on every top-level field that mentions it, with the message of a missing file.
+ */
+export async function assertAddableMedia(
+  ctx: Ctx, c: Collection, items: { before: Record<string, unknown> | null; after: Record<string, unknown>; path: string }[],
+): Promise<void> {
+  if (c.public || canPublish(roleIn(ctx, c.name))) return;
+  const exempt = idsIn(JSON.stringify(defaultsOf(c.fields)));
+  const added = items.map((it) => {
+    const before = it.before ? idsIn(JSON.stringify(it.before)) : new Set<string>();
+    return [...idsIn(JSON.stringify(it.after))].filter((id) => !before.has(id) && !exempt.has(id));
+  });
+  const ids = [...new Set(added.flat())];
+  if (ids.length === 0) return;
+  const hidden = await hiddenMedia(ctx, ids, { collection: c.name, adding: true });
+  if (hidden.size === 0) return;
+  const issues: Issue[] = [];
+  items.forEach((it, i) => {
+    const shut = added[i]!.filter((id) => hidden.has(id));
+    for (const [field, value] of Object.entries(it.after)) {
+      const text = JSON.stringify(value);
+      for (const id of shut) {
+        if (text.includes(id)) {
+          issues.push({ path: `${it.path}data.${field}`, message: MEDIA_NOT_FOUND, expected: "a public media id, or one private to this collection", received: id });
+        }
+      }
+    }
+  });
+  throw invalid(issues);
 }

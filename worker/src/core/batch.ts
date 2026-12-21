@@ -8,7 +8,7 @@ import { canRead, slugHint, slugTaken, draftRefWarnings, entryActivity, readFact
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
-import { mediaOfCollectionSql } from "./media-access";
+import { assertAddableMedia, mediaOfCollectionSql } from "./media-access";
 import { pruneStatement, sameContent } from "./revisions";
 import { foundBy } from "./role-table";
 import type { Collection, Status } from "./types";
@@ -376,6 +376,12 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
       items: failed,
     });
   }
+
+  // The files private to the collection that the items add, all in one check (no query when none is added).
+  await assertAddableMedia(ctx, c, planned.map((s) => {
+    const w = writes.get(s.index)!;
+    return { before: w.row && storedData(w.row), after: w.change.data, path: `items[${s.index}].` };
+  }));
 
   // Round trip 3: one write batch, in item order; unchanged items write nothing.
   const answer: BatchResult["items"] = [];

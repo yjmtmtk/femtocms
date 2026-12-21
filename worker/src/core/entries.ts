@@ -12,7 +12,7 @@ import { newId } from "./ids";
 import {
   loadLookups, lookupStatements, noLookups, presentIds, readLookups, type LookupIds, type RefEntry, type RefLookups,
 } from "./lookups";
-import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
+import { assertAddableMedia, mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
@@ -365,10 +365,11 @@ async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | 
 const savedRow = (ctx: Ctx, id: string) => ctx.db.prepare("SELECT * FROM entries WHERE id = ?").bind(id);
 const savedRecord = (result: D1Result): EntryRecord => toRecord(result.results[0] as EntryRow);
 
-/** The check of a planned write (`checkBatch`), then its error or its save. */
+/** The check of a planned write (`checkBatch`), then its error, the files it adds (assertAddableMedia), or its save. */
 async function checkedWrite(ctx: Ctx, c: Collection, s: PlanStart, row: EntryRow | null): Promise<PlannedWrite> {
   const w = s.finish(await checkBatch(ctx, c, s.refs, s.store, people(ctx, row)));
   if (w instanceof FemtoError) throw w;
+  await assertAddableMedia(ctx, c, [{ before: row && storedData(row), after: w.change.data, path: "" }]);
   return w;
 }
 
@@ -582,6 +583,7 @@ export async function restoreRevision(
   if (window.length) throw invalidWindow(window);
   const taken = uniqueIssues(c, data, unique, holderReadable(ctx, c.name));
   if (taken) throw taken;
+  await assertAddableMedia(ctx, c, [{ before: storedData(row), after: data, path: "" }]);
   return saveRow(ctx, c, {
     id: row.id, row, refs: v.refs, checked: lookups, at: ctx.now().toISOString(),
     change: { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt },

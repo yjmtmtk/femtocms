@@ -6,6 +6,7 @@ import { FemtoError, invalid, type Issue } from "./errors";
 import { isObject, SLUG_RE } from "./ids";
 import type { RefLookups } from "./lookups";
 import { acceptMatches } from "./media";
+import { MEDIA_NOT_FOUND } from "./media-access";
 import { revisionStatements } from "./revisions";
 import { holderReadable, roleIn } from "./role-table";
 import type { Collection, FieldDef, Status } from "./types";
@@ -112,7 +113,7 @@ export function refIssues(refs: ValidateResult["refs"], lk: RefLookups, closed =
     for (const path of paths ?? ["data"]) issues.push({ path, message, expected, received });
   };
   for (const id of refs.media) {
-    if (!lk.media.has(id)) at(refs.paths.media[id], "media not found (missing, in the trash, or private to another collection)", "a public media id, or one private to this collection", id);
+    if (!lk.media.has(id)) at(refs.paths.media[id], MEDIA_NOT_FOUND, "a public media id, or one private to this collection", id);
   }
   // The type rule: an image field takes images only; a file field takes any file, limited by its `accept`.
   for (const use of refs.uses) {

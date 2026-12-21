@@ -29,6 +29,10 @@ const PEOPLE_REFUSED = {
 const notYours = (name: string) => ({
   code: "forbidden", message: "You manage only the users you invited", hint: `Ask a manager or admin to change "${name}".`,
 });
+/** A key named by its id only: the refusal does not name the key's user, whom the caller did not name. */
+const NOT_YOUR_KEY = {
+  code: "forbidden", message: "You manage only the users you invited", hint: "Ask a manager or admin to revoke this key.",
+};
 const KIND_REFUSED = {
   code: "forbidden", message: "You can give only reader, contributor and editor, with at least one contributor or editor",
   hint: "Ask a manager or admin for anything else.",
@@ -348,7 +352,8 @@ describe("a delegate's invitations and keys", () => {
     }
     const revoked = await answer(await api("DELETE", `/api/keys/${hana.keyId}`, deeKey));
     expect(revoked).toMatchObject({ status: 200, body: { id: hana.keyId, revokedAt: expect.any(String) } });
-    expect(await answer(await api("DELETE", `/api/keys/${await keyIdOf("ed")}`, deeKey))).toEqual({ status: 403, body: { error: notYours("ed") } });
+    const edRefused = await answer(await api("DELETE", `/api/keys/${await keyIdOf("ed")}`, deeKey));
+    expect(edRefused).toEqual({ status: 403, body: { error: NOT_YOUR_KEY } });
     expect((await keyRow(await keyIdOf("ed")))!.revoked_at).toBeNull();
     expect((await api("DELETE", "/api/keys/k_nothing", deeKey)).status).toBe(404);
   });
@@ -454,11 +459,11 @@ describe("narrowing and independence", () => {
       ["PATCH", "/api/users/hana", { name: "h2" }],
       ["DELETE", "/api/users/hana", undefined],
       ["POST", "/api/users/hana/keys", { invitation: true }],
-      ["DELETE", `/api/keys/${hana.keyId}`, undefined],
       ["GET", "/api/keys?user=hana", undefined],
     ] as const) {
       expect(await answer(await api(method, path, deeKey, body)), `${method} ${path}`).toEqual({ status: 403, body: { error: notYours("hana") } });
     }
+    expect(await answer(await api("DELETE", `/api/keys/${hana.keyId}`, deeKey))).toEqual({ status: 403, body: { error: NOT_YOUR_KEY } });
     await expect(inviteUser(dee(), { user: "hana" })).rejects.toMatchObject(notYours("hana"));
     expect(await userRow("hana")).toMatchObject({ name: "hana", removed_at: null });
   });

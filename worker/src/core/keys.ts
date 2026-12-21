@@ -416,7 +416,7 @@ const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not
 /** The checks of a rule change that read the key: found, in reach, the owner's only by the owner, a root key (an own child key's rule is set when it is made), not revoked. */
 function assertRuleChangeable(ctx: Ctx, id: string, row: KeyRow | null): asserts row is KeyRow {
   if (!row) throw keyNotFound(id);
-  assertInReach(ctx, rowUser(row));
+  assertInReach(ctx, rowUser(row), { byKey: true });
   assertOwnerKeyAccess(ctx, row.user_id);
   if (row.parent_key_id !== null && row.client_id === null) {
     throw new FemtoError("bad_request", "A child key's own rule is set when it is made", {
@@ -497,7 +497,7 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   const existing = await fetchKey(ctx, id);
   if (!existing) throw keyNotFound(id);
   if (delegate && existing.user_id === ctx.user!.id) return revokeOwnKey(ctx, id);
-  assertInReach(ctx, rowUser(existing));
+  assertInReach(ctx, rowUser(existing), { byKey: true });
   assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing, ctx.now());
   const reach = reachSql(ctx);
@@ -507,7 +507,7 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
     // The delegate changed, or the user was promoted out of a manager's reach (or made independent) meanwhile.
     refused: async (after) => {
       if (await delegateChanged(ctx)) throw changedMeanwhile(ctx.user!);
-      assertInReach(ctx, rowUser(after));
+      assertInReach(ctx, rowUser(after), { byKey: true });
     },
   });
 }

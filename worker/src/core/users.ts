@@ -98,16 +98,23 @@ export function reachSql(ctx: Ctx, alias = "users"): { sql: string; binds: unkno
   };
 }
 
-/** A delegate acting on a user they did not invite (or one an admin made independent since). */
-export const notTheirs = (target: { name: string }) =>
-  new FemtoError("forbidden", "You manage only the users you invited", { hint: `Ask a manager or admin to change "${target.name}".` });
+/**
+ * A delegate acting on a user they did not invite (or one an admin made independent since). `null`: the caller named a key
+ * by its id, not the user, so the refusal does not name whose key it is.
+ */
+export const notTheirs = (target: { name: string } | null) =>
+  new FemtoError("forbidden", "You manage only the users you invited", {
+    hint: target ? `Ask a manager or admin to change "${target.name}".` : "Ask a manager or admin to revoke this key.",
+  });
 
 /**
  * A manager acts only within the manager reach (inManagerReach), never on an admin, the owner, a submitter or a table of
  * readers only; an admin on a child key too (with its own text). A delegate acts only on the users they invited. No-op for an
  * admin's root key. Call it only after requirePeopleCaller (or requireManager).
  */
-export function assertInReach(ctx: Ctx, target: { id: string; name: string; roles: RoleTable; invitedBy: string | null }): void {
+export function assertInReach(
+  ctx: Ctx, target: { id: string; name: string; roles: RoleTable; invitedBy: string | null }, opts: { byKey?: boolean } = {},
+): void {
   if (cappedAdmin(ctx)) {
     if (inManagerReach(target)) return;
     throw new FemtoError("forbidden", "A child key reaches only managers, editors and contributors", { hint: childHint });
@@ -115,7 +122,7 @@ export function assertInReach(ctx: Ctx, target: { id: string; name: string; role
   if (ctx.role === "admin") return;
   if (!canManagePeople(ctx.role)) {
     if (isDelegate(ctx) && target.invitedBy === ctx.user!.id) return;
-    throw notTheirs(target);
+    throw notTheirs(opts.byKey ? null : target);
   }
   const top = topRole(target.roles);
   if (target.id === OWNER_ID || top === "admin") {

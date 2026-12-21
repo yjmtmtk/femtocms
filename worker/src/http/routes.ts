@@ -371,9 +371,12 @@ api.get("/me", async (c) => {
   return c.json({ user: getMe(ctx), plan: planOf(ctx.env), caps: { list, batch } });
 });
 
-/** A user body takes name, roles and canInvite; role and collections (before 0.36.0) are refused with the hint naming the table. */
-const assertUserBody = (body: Record<string, unknown>) =>
-  assertKnownKeys(body, ["name", "roles", "canInvite"], "role" in body || "collections" in body ? ROLES_MOVED_HINT : undefined);
+/**
+ * A user body takes name, roles and canInvite (PATCH also invitedBy); role and collections (before 0.36.0) are refused with the
+ * hint naming the table.
+ */
+const assertUserBody = (body: Record<string, unknown>, accepted: readonly string[]) =>
+  assertKnownKeys(body, accepted, "role" in body || "collections" in body ? ROLES_MOVED_HINT : undefined);
 
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
 // The role check comes before the body, as on the keys route below: a caller who may not always gets 403. A delegate passes it
@@ -382,7 +385,7 @@ api.post("/users", async (c) => {
   const ctx = await ctxOf(c);
   requirePeopleCaller(ctx);
   const body = await jsonObject(c);
-  assertUserBody(body);
+  assertUserBody(body, ["name", "roles", "canInvite"]);
   const result = await addUser(ctx, { name: body.name, roles: body.roles, canInvite: body.canInvite });
   return c.json(result, result.restored ? 200 : 201);
 });
@@ -390,8 +393,9 @@ api.patch("/users/:user", async (c) => {
   const ctx = await ctxOf(c);
   requirePeopleCaller(ctx);
   const body = await jsonObject(c);
-  assertUserBody(body);
-  return c.json(await updateUser(ctx, c.req.param("user"), { name: body.name, roles: body.roles, canInvite: body.canInvite }));
+  assertUserBody(body, ["name", "roles", "canInvite", "invitedBy"]);
+  const { name, roles, canInvite, invitedBy } = body;
+  return c.json(await updateUser(ctx, c.req.param("user"), { name, roles, canInvite, invitedBy }));
 });
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {

@@ -367,3 +367,117 @@ describe("a delegate's invitations and keys", () => {
     expect((await answer(await api("DELETE", "/api/users/hana", deeKey))).body.user.removedAt).toEqual(expect.any(String));
   });
 });
+
+describe("narrowing and independence", () => {
+  const CHILD_INDEPENDENCE = {
+    code: "forbidden", message: "A child key cannot make an invitee independent",
+    hint: "Use your own admin key, not an app's: femtocms users update <name> --independent in a terminal, the HTTP API, or MCP with the key in a header.",
+  };
+  const ADMIN_ONLY = { code: "forbidden", message: "Only an admin makes an invitee independent", hint: "Ask an admin." };
+  const updates = async (label: string) =>
+    (await env.DB.prepare("SELECT COUNT(*) AS n FROM activity WHERE action = 'user.update' AND label = ?").bind(label).first<{ n: number }>())!.n;
+
+  it("narrowing a delegate names the wider invitees in the answer and the log, and changes no invitee", async () => {
+    await invite("hana", { news: "editor" });
+    await invite("kim", { news: "contributor", column: "reader" });
+    await invite("gone", { news: "editor", column: "contributor" });
+    await api("DELETE", "/api/users/gone", deeKey);
+    // Column down to reader: nobody is wider (removed invitees never count).
+    let got = await answer(await api("PATCH", "/api/users/dee", miaKey, { roles: { news: "editor", column: "reader" } }));
+    expect(got).toEqual({ status: 200, body: { user: expect.objectContaining({ roles: { column: "reader", news: "editor" } }) } });
+    expect((await lastLog("user.update", "dee"))!.detail).not.toHaveProperty("widerInvitees");
+    got = await answer(await api("PATCH", "/api/users/dee", miaKey, { roles: { news: "contributor" } }));
+    expect(got).toMatchObject({ status: 200, body: { widerInvitees: ["hana", "kim"] } });
+    expect((await lastLog("user.update", "dee"))!.detail).toEqual({
+      roles: { from: { column: "reader", news: "editor" }, to: { news: "contributor" } }, widerInvitees: ["hana", "kim"],
+    });
+    expect((await userRow("hana"))!.roles).toBe('{"news":"editor"}');
+    expect((await userRow("kim"))!.roles).toBe('{"column":"reader","news":"contributor"}');
+    // A rename alone reads no invitees and names none.
+    got = await answer(await api("PATCH", "/api/users/dee", miaKey, { name: "dee2" }));
+    expect(got.body).not.toHaveProperty("widerInvitees");
+  });
+
+  it("an admin makes an invitee independent, alone or with canInvite", async () => {
+    await invite("hana", { news: "editor" });
+    await invite("kim", { news: "contributor" });
+    let got = await answer(await api("PATCH", "/api/users/hana", K, { invitedBy: null }));
+    expect(got).toMatchObject({ status: 200, body: { user: { name: "hana", invitedBy: null, canInvite: false } } });
+    expect(await lastLog("user.update", "hana")).toEqual({ user: "owner", detail: { invitedBy: { from: "u_dee", to: null } } });
+    expect((await userRow("hana"))!.invited_by).toBeNull();
+    got = await answer(await api("PATCH", "/api/users/kim", K, { invitedBy: null, canInvite: true }));
+    expect(got).toMatchObject({ status: 200, body: { user: { name: "kim", invitedBy: null, canInvite: true } } });
+    expect((await lastLog("user.update", "kim"))!.detail).toEqual({ canInvite: { from: false, to: true }, invitedBy: { from: "u_dee", to: null } });
+    // Afterwards a manager gives canInvite as to anyone.
+    expect((await answer(await api("PATCH", "/api/users/hana", miaKey, { canInvite: true }))).body.user.canInvite).toBe(true);
+  });
+
+  it("only an admin's root key makes an invitee independent", async () => {
+    await invite("hana", { news: "editor" });
+    expect(await answer(await api("PATCH", "/api/users/hana", miaKey, { invitedBy: null }))).toEqual({ status: 403, body: { error: ADMIN_ONLY } });
+    expect(await answer(await api("PATCH", "/api/users/hana", deeKey, { invitedBy: null }))).toEqual({ status: 403, body: { error: ADMIN_ONLY } });
+    expect(await answer(await api("PATCH", "/api/users/hana", await appKey(K), { invitedBy: null }))).toEqual({ status: 403, body: { error: CHILD_INDEPENDENCE } });
+    expect((await userRow("hana"))!.invited_by).toBe("u_dee");
+    expect(await updates("hana")).toBe(0);
+  });
+
+  it("invitedBy takes only null", async () => {
+    await invite("hana", { news: "editor" });
+    for (const value of ["u_mia", "u_dee", false, 0]) {
+      expect(await answer(await api("PATCH", "/api/users/hana", K, { invitedBy: value })), JSON.stringify(value)).toMatchObject({
+        status: 422, body: { error: {
+          code: "validation_failed", hint: "A user's invitedBy is set only when a delegate invites them.",
+          issues: [{ path: "invitedBy", message: "invitedBy can only be cleared (null)" }],
+        } },
+      });
+    }
+    expect((await api("POST", "/api/users", K, { name: "x", roles: { news: "editor" }, invitedBy: null })).status).toBe(422);
+    expect((await userRow("hana"))!.invited_by).toBe("u_dee");
+  });
+
+  it("invitedBy null on a user without one changes and logs nothing", async () => {
+    for (const name of ["owner", "ed"]) {
+      const before = await userRow(name);
+      const got = await answer(await api("PATCH", `/api/users/${name}`, K, { invitedBy: null }));
+      expect(got).toMatchObject({ status: 200, body: { user: { name, invitedBy: null } } });
+      expect(await userRow(name)).toEqual(before);
+      expect(await updates(name)).toBe(0);
+    }
+  });
+
+  it("after independence the former delegate cannot list, change, remove, invite or revoke for the user", async () => {
+    const hana = await inviteUser(dee(), { user: "hana", roles: { news: "editor" } });
+    expect((await api("PATCH", "/api/users/hana", K, { invitedBy: null })).status).toBe(200);
+    expect((await answer(await api("GET", "/api/users", deeKey))).body.items).toEqual([]);
+    expect((await answer(await api("GET", "/api/keys", deeKey))).body.items.map((k: Out) => k.user.name)).toEqual(["dee"]);
+    for (const [method, path, body] of [
+      ["PATCH", "/api/users/hana", { name: "h2" }],
+      ["DELETE", "/api/users/hana", undefined],
+      ["POST", "/api/users/hana/keys", { invitation: true }],
+      ["DELETE", `/api/keys/${hana.keyId}`, undefined],
+      ["GET", "/api/keys?user=hana", undefined],
+    ] as const) {
+      expect(await answer(await api(method, path, deeKey, body)), `${method} ${path}`).toEqual({ status: 403, body: { error: notYours("hana") } });
+    }
+    await expect(inviteUser(dee(), { user: "hana" })).rejects.toMatchObject(notYours("hana"));
+    expect(await userRow("hana")).toMatchObject({ name: "hana", removed_at: null });
+  });
+
+  it("a delegate write racing independence is refused", async () => {
+    await invite("hana", { news: "editor" });
+    const cases: [RegExp, (c: Ctx) => Promise<unknown>][] = [
+      [/^\s*UPDATE users SET name/, (c) => updateUser(c, "hana", { roles: { news: "contributor" } })],
+      [/^\s*UPDATE users SET removed_at/, (c) => removeUser(c, "hana")],
+    ];
+    for (const [match, run] of cases) {
+      const held = holdWrite(dee(), match);
+      const running = run(held.ctx).then(() => null, (e: unknown) => e);
+      await held.reached;
+      await env.DB.prepare("UPDATE users SET invited_by = NULL WHERE name = 'hana'").run();
+      held.release();
+      expect(await running, String(match)).toMatchObject(notYours("hana"));
+      expect(await userRow("hana"), String(match)).toMatchObject({ roles: '{"news":"editor"}', removed_at: null });
+      await env.DB.prepare("UPDATE users SET invited_by = 'u_dee' WHERE name = 'hana'").run();
+    }
+  });
+});

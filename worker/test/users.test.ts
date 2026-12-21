@@ -69,7 +69,7 @@ describe("users", () => {
     // Roles and name together; the ref may be the id.
     expect((await updateUser(admin(), hana.id, { name: "hanako", roles: all("editor") })).user).toMatchObject({ name: "hanako", roles: { "*": "editor" } });
     await expect(updateUser(admin(), "nobody", { roles: all("reader") })).rejects.toMatchObject({ code: "not_found" });
-    await expect(updateUser(admin(), "hanako", {})).rejects.toMatchObject({ code: "bad_request", hint: "Pass at least one of name, roles and canInvite." });
+    await expect(updateUser(admin(), "hanako", {})).rejects.toMatchObject({ code: "bad_request", hint: "Pass at least one of name, roles, canInvite and invitedBy." });
   });
 
   it("updateUser on a removed user is not_found, with a hint that users add restores them", async () => {

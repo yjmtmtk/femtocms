@@ -183,6 +183,25 @@ export function assertReinvitable(ctx: Ctx, user: { name: string; roles: RoleTab
   });
 }
 
+/**
+ * `invitedBy` as given: absent, or null to make an invitee independent (true), which only an admin's root key does; any other
+ * value is `validation_failed`.
+ */
+function checkedIndependence(ctx: Ctx, value: unknown): boolean {
+  if (value === undefined) return false;
+  if (value !== null) {
+    throw invalid([{ path: "invitedBy", message: "invitedBy can only be cleared (null)", received: value }], "Invalid user",
+      "A user's invitedBy is set only when a delegate invites them.");
+  }
+  if (cappedAdmin(ctx)) {
+    throw new FemtoError("forbidden", "A child key cannot make an invitee independent", {
+      hint: "Use your own admin key, not an app's: femtocms users update <name> --independent in a terminal, the HTTP API, or MCP with the key in a header.",
+    });
+  }
+  if (ctx.role !== "admin") throw new FemtoError("forbidden", "Only an admin makes an invitee independent", { hint: "Ask an admin." });
+  return true;
+}
+
 /** `canInvite` as given: absent or a boolean; only a manager or admin gives or takes it. */
 function checkedCanInvite(ctx: Ctx, value: unknown): boolean | undefined {
   assertOptionalBoolean(value, "canInvite");
@@ -341,20 +360,23 @@ const isSubmitter = (roles: RoleTable) => topRole(roles) === "submitter";
  * user. The owner's table stays `{"*":"admin"}`; renaming it is fine. A manager gives and reaches only tables within the
  * manager reach, renaming included; a delegate only their invitees, within their own table, and never canInvite. canInvite
  * fits only a user who works somewhere and was not invited by a delegate, judged on the result (so a change to a manager table
- * must clear it in the same request). A table changes to or from a submitter table only while the user has no active key: a submitter's key is
+ * must clear it in the same request). `invitedBy: null` makes an invitee independent (an admin's root key only; nothing
+ * happens on a user without invitedBy). A table change names the user's active invitees now wider than them (`widerInvitees`,
+ * sorted, present only when not empty) in the answer and the log, and changes none of them. A table changes to or from a submitter table only while the user has no active key: a submitter's key is
  * public and carries limits, so no key may silently become one or stop being one (a submitter's collections may change with
  * keys). The write repeats these guards in its WHERE (the table is still the text read), so a concurrent change cannot slip
  * past them.
  */
 export async function updateUser(
-  ctx: Ctx, ref: string, input: { name?: unknown; roles?: unknown; canInvite?: unknown },
+  ctx: Ctx, ref: string, input: { name?: unknown; roles?: unknown; canInvite?: unknown; invitedBy?: unknown },
 ): Promise<{ user: UserInfo; widerInvitees?: string[] }> {
   requirePeopleCaller(ctx);
   const name = input?.name === undefined ? undefined : checkedName(input.name);
   const roles = input?.roles === undefined ? undefined : checkedRoles(input.roles);
   const canInvite = checkedCanInvite(ctx, input?.canInvite);
-  if (name === undefined && roles === undefined && canInvite === undefined) {
-    throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass at least one of name, roles and canInvite." });
+  const independent = checkedIndependence(ctx, input?.invitedBy);
+  if (name === undefined && roles === undefined && canInvite === undefined && !independent) {
+    throw new FemtoError("bad_request", "Nothing to change", { hint: "Pass at least one of name, roles, canInvite and invitedBy." });
   }
   if (roles !== undefined) assertGrantable(ctx, roles);
   const row = await requireUserRow(ctx, ref);
@@ -366,7 +388,10 @@ export async function updateUser(
       hint: "The owner is always an admin. Add another user for a different role.",
     });
   }
-  const next: UserInfo = { ...user, name: name ?? user.name, roles: roles ?? user.roles, canInvite: canInvite ?? user.canInvite };
+  const next: UserInfo = {
+    ...user, name: name ?? user.name, roles: roles ?? user.roles, canInvite: canInvite ?? user.canInvite,
+    invitedBy: independent ? null : user.invitedBy,
+  };
   assertCanInviteKind(next);
   await assertNotInvitee(ctx, next);
   const nextRoles = rolesJson(next.roles);
@@ -377,17 +402,26 @@ export async function updateUser(
   if (next.name !== user.name) detail.name = { from: user.name, to: next.name };
   if (nextRoles !== rolesJson(user.roles)) detail.roles = { from: user.roles, to: next.roles };
   if (next.canInvite !== user.canInvite) detail.canInvite = { from: user.canInvite, to: next.canInvite };
+  if (next.invitedBy !== user.invitedBy) detail.invitedBy = { from: user.invitedBy, to: null };
+  // A new table: the active invitees it no longer covers (one read, only on a table change). None of them changes.
+  let widerInvitees: string[] = [];
+  if (nextRoles !== row.roles) {
+    const { results } = await ctx.db
+      .prepare("SELECT name, roles FROM users WHERE invited_by = ? AND removed_at IS NULL").bind(user.id).all<{ name: string; roles: string }>();
+    widerInvitees = results.filter((r) => widerKeys(JSON.parse(r.roles) as RoleTable, next.roles).length > 0).map((r) => r.name).sort();
+    if (widerInvitees.length) detail.widerInvitees = widerInvitees;
+  }
   const logged: ActivityRow[] = Object.keys(detail).length > 0 ? [{ action: "user.update", targetType: "user", targetId: user.id, label: next.name, detail }] : [];
-  // The guards the checks above relied on, repeated: the table and canInvite are still the ones read, and no key appeared for
-  // a change to or from submitter.
-  const guards = " AND roles = ? AND can_invite = ?" + (submitterChange ? " AND NOT EXISTS (SELECT 1 FROM keys WHERE user_id = users.id AND revoked_at IS NULL)" : "");
+  // The guards the checks above relied on, repeated: the table, canInvite and invitedBy are still the ones read, and no key
+  // appeared for a change to or from submitter.
+  const guards = " AND roles = ? AND can_invite = ? AND invited_by IS ?" + (submitterChange ? " AND NOT EXISTS (SELECT 1 FROM keys WHERE user_id = users.id AND revoked_at IS NULL)" : "");
   const reach = reachSql(ctx);
   let changes: number;
   try {
     const [res] = await ctx.db.batch([
       ctx.db
-        .prepare(`UPDATE users SET name = ?, roles = ?, can_invite = ? WHERE id = ?${guards}${reach.sql}`)
-        .bind(next.name, nextRoles, next.canInvite ? 1 : 0, user.id, row.roles, row.can_invite, ...reach.binds),
+        .prepare(`UPDATE users SET name = ?, roles = ?, can_invite = ?, invited_by = ? WHERE id = ?${guards}${reach.sql}`)
+        .bind(next.name, nextRoles, next.canInvite ? 1 : 0, next.invitedBy, user.id, row.roles, row.can_invite, row.invited_by, ...reach.binds),
       ...logRows(ctx, logged, { when: "changes() = 1" }),
     ]);
     changes = res!.meta.changes;
@@ -396,7 +430,7 @@ export async function updateUser(
     throw e;
   }
   if (changes === 0) {
-    // A delegate changed, or its table or canInvite changed (out of a manager's reach, maybe back), or a key appeared meanwhile.
+    // A delegate changed, or its table, canInvite or invitedBy changed (out of reach, maybe back), or a key appeared meanwhile.
     if (await delegateChanged(ctx)) throw changedMeanwhile(ctx.user!);
     const now = (await findUser(ctx, user.id))!;
     if (now.removedAt !== null) throw removedUser(now);
@@ -404,7 +438,7 @@ export async function updateUser(
     if (submitterChange && (await activeKeyCount(ctx, user.id)) > 0) throw keysFirst(user);
     throw changedMeanwhile(now);
   }
-  return { user: next };
+  return { user: next, ...(widerInvitees.length > 0 && { widerInvitees }) };
 }
 
 /**

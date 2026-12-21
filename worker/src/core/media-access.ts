@@ -1,7 +1,9 @@
-// Who may open a file (0.28.0), as one SQL condition and no reads. A public file (collection NULL) opens for anyone. A file
-// private to a collection opens for a key that reads that collection: any key but a submitter's, with the collection live
-// and the key's role there reader or above (its role table). No entry, upload or Markdown mention opens anything. A preview opens the named ids
-// private to the collection it previews, whoever asks. Anyone else gets the answer of a missing file.
+// Who may open a file (0.37.0), as one SQL condition and no reads. A public file (collection NULL) opens for anyone. A file
+// private to a live collection opens, for a key whose role there is reader or above (never a submitter's), when that role
+// is editor or above, when the caller uploaded it, or when a live entry of that collection the caller reads holds it (its
+// data mentions the id anywhere: a field, a list item, a Markdown link). Trashed entries and revisions hold nothing. `held`
+// opens named ids private to one collection, whoever asks: a preview's, and the files of an entry already shown to the
+// caller. Anyone else gets the answer of a missing file.
 import type { Ctx } from "./context";
 import type { MediaRow } from "./media";
 import { collectionsSql, foundBy } from "./role-table";
@@ -28,27 +30,64 @@ function aliasOf(alias: string | undefined): string {
   return a;
 }
 
+/** `collections IN (...)` for live collections whose names meet every condition in `sets` (each from collectionsSql). */
+function liveCollections(a: string, sets: { sql: string; binds: unknown[] }[]): OpenSql | null {
+  if (sets.some((x) => x.sql === "0")) return null;
+  const terms = sets.filter((x) => x.sql !== "1");
+  return {
+    sql: `${a}.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL${terms.map((x) => ` AND ${x.sql}`).join("")})`,
+    binds: terms.flatMap((x) => x.binds),
+  };
+}
+
+/** The complement of a collectionsSql condition, in the same shape. */
+const notIn = (x: { sql: string; binds: unknown[] }) =>
+  x.sql === "1" ? { sql: "0", binds: [] } : x.sql === "0" ? { sql: "1", binds: [] } : { sql: `NOT (${x.sql})`, binds: x.binds };
+
+/** A live entry of the file's own collection that holds it (mentions its id) and meets `readable`. */
+const heldBy = (a: string, readable: string) =>
+  `EXISTS (SELECT 1 FROM entries e JOIN collections c ON c.id = e.collection_id WHERE c.name = ${a}.collection ` +
+  `AND e.deleted_at IS NULL AND instr(e.data, ${a}.id) > 0 AND ${readable})`;
+
 /**
- * The media rows (alias `alias`, default `m`) the caller may open. Never reads the database. `min` (default reader) is the
- * role the caller needs in a file's collection: prune asks for editor, so a downward entry (`payroll: reader`) keeps those
- * files out of what it moves.
+ * The media rows (alias `alias`, default `m`) the caller may open. Never reads the database. The bands come from the
+ * effective table: editor or above opens every file of the collection; a contributor its uploads and the files of published
+ * entries and of its own drafts; a reader its uploads and the files of live published entries. `min: "editor"` (prune)
+ * keeps only the editor band, so a downward entry (`payroll: reader`) keeps those files out of what it moves. `held`: ids
+ * private to `held.collection` that open whoever asks.
  */
 export function mediaOpenSql(
-  ctx: Ctx, opts: { alias?: string; preview?: { collection: string; ids: string[] }; min?: "reader" | "editor" } = {},
+  ctx: Ctx, opts: { alias?: string; held?: { collection: string; ids: string[] }; min?: "reader" | "editor" } = {},
 ): OpenSql {
   const a = aliasOf(opts.alias);
   const parts = [`${a}.collection IS NULL`];
   const binds: unknown[] = [];
+  const push = (term: OpenSql) => { parts.push(term.sql); binds.push(...term.binds); };
   if (ctx.role !== "public" && ctx.role !== "submitter") {
-    const set = collectionsSql(ctx, opts.min ?? "reader", "name");
-    if (set.sql !== "0") {
-      parts.push(`${a}.collection IN (SELECT name FROM collections WHERE deleted_at IS NULL${set.sql === "1" ? "" : ` AND ${set.sql}`})`);
-      binds.push(...set.binds);
+    const editor = collectionsSql(ctx, "editor", "name");
+    const all = liveCollections(a, [editor]);
+    if (all) push(all);
+    if (opts.min !== "editor") {
+      const contributor = collectionsSql(ctx, "contributor", "name");
+      const me = ctx.user?.id ?? null;
+      const own = liveCollections(a, [contributor, notIn(editor)]);
+      if (own) {
+        push({
+          sql: `(${own.sql} AND (${a}.created_by = ? OR ${heldBy(a, "(e.status = 'published' OR e.created_by = ?)")}))`,
+          binds: [...own.binds, me, me],
+        });
+      }
+      const read = liveCollections(a, [collectionsSql(ctx, "reader", "name"), notIn(contributor)]);
+      if (read) {
+        const now = ctx.now().toISOString();
+        const live = "e.status = 'published' AND e.published_at <= ? AND (e.unpublish_at IS NULL OR e.unpublish_at > ?)";
+        push({ sql: `(${read.sql} AND (${a}.created_by = ? OR ${heldBy(a, live)}))`, binds: [...read.binds, me, now, now] });
+      }
     }
   }
-  if (opts.preview) {
+  if (opts.held) {
     parts.push(`(${a}.collection = ? AND ${a}.id IN (SELECT value FROM json_each(?)))`);
-    binds.push(opts.preview.collection, JSON.stringify(opts.preview.ids));
+    binds.push(opts.held.collection, JSON.stringify(opts.held.ids));
   }
   return { sql: `(${parts.join(" OR ")})`, binds };
 }

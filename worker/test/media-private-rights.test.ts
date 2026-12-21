@@ -1,5 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { createEntry } from "../src/core/entries";
 import { deleteMedia, trashMediaMany } from "../src/core/media-delete";
 import { restoreFromTrash } from "../src/core/trash";
 import { api } from "./fixtures/ledger";
@@ -91,6 +92,7 @@ describe("media rights follow the owning collection", () => {
 
   it("a contributor keeps a contributor's rights on private files", async () => {
     const s = await privateSite();
+    await createEntry(ctxOf("owner"), "applications", { data: { name: "B", photos: [s.photo] }, status: "published" }); // so it opens
     const hanako = await key("hanako");
     expect((await api("PATCH", `/api/media/${s.photo}`, { key: hanako, body: { alt: "x" } })).status).toBe(403);
     expect((await rawPost(`/api/media/${s.photo}/replace?filename=p.png`, hanako, PNG)).status).toBe(403);

@@ -67,7 +67,7 @@ describe("serving a private file", () => {
 
   it("opens with a key that may open it, private and never cached by others", async () => {
     const s = await privateSite();
-    for (const [name, id, file] of [["sae", s.cv, "cv.pdf"], ["owner", s.cv, "cv.pdf"], ["hanako", s.cv, "cv.pdf"], ["rui", s.quotePdf, "quote.pdf"], ["ria", s.quotePdf, "quote.pdf"]] as const) {
+    for (const [name, id, file] of [["sae", s.cv, "cv.pdf"], ["owner", s.cv, "cv.pdf"], ["hanako", s.quotePdf, "quote.pdf"], ["rui", s.quotePdf, "quote.pdf"], ["ria", s.quotePdf, "quote.pdf"]] as const) {
       const res = await SELF.fetch(`${ORIGIN}/media/${id}/${file}?v=1`, { headers: name === "owner" ? { Authorization: "Bearer fcms_" + "a".repeat(32) } : await bearer(name) });
       expect(res.status, name).toBe(200);
       expect(res.headers.get("Cache-Control"), name).toBe("private, no-store");

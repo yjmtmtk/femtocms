@@ -316,6 +316,8 @@ describe("per collection: media, trash, log", () => {
   const at = (hoursAgo: number): Ctx => ({ ...admin(), now: () => new Date(Date.now() - hoursAgo * 3600_000) });
   const upload = async (hoursAgo: number, opts: { private?: string } = {}) =>
     (await uploadMedia(at(hoursAgo), { bytes: fixtures.png, filename: "f.png" }, opts)).id;
+  const uploadedBy = (userId: string, ...ids: string[]) =>
+    env.DB.batch(ids.map((id) => env.DB.prepare("UPDATE media SET created_by = ? WHERE id = ?").bind(userId, id)));
 
   beforeEach(async () => {
     await updateCollection(admin(), "news", { public: false });
@@ -332,7 +334,9 @@ describe("per collection: media, trash, log", () => {
 
   it('{ "*": reader, news: editor } lists media, cannot prune, has contributor rights on public media and editor rights on news files', async () => {
     const t = userCtx({ "*": "reader", news: "editor" }, "u_t", "t");
-    expect((await listMedia(t, {})).items.map((m) => m.id)).toContain(payrollFile); // reads every private collection
+    expect((await listMedia(t, {})).items.map((m) => m.id)).not.toContain(payrollFile); // a reader: no entry holds it
+    await uploadedBy("u_t", columnFile, payrollFile); // a reader opens its own uploads
+    expect((await listMedia(t, {})).items.map((m) => m.id)).toContain(payrollFile);
     const prune = await pruneMedia(t, {}).catch((e: unknown) => e as FemtoError);
     expect(prune).toMatchObject({
       code: "forbidden", message: 'Pruning media requires "*": editor, or the manager or admin role (media is shared across collections)',
@@ -346,6 +350,7 @@ describe("per collection: media, trash, log", () => {
 
   it('{ "*": editor, payroll: reader } has editor rights on public media, and prune leaves payroll files alone', async () => {
     const t = userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t");
+    await uploadedBy("u_t", payrollFile); // so it opens for t, a reader in payroll
     expect((await updateMedia(t, image, { alt: "x" })).alt).toBe("x");
     // The refusal names the role in the file's collection, not "*": editor (which this user has).
     await expect(updateMedia(t, payrollFile, { alt: "x" })).rejects.toMatchObject({

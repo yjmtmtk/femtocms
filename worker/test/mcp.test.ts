@@ -1805,6 +1805,8 @@ describe("private files over MCP", () => {
     expect(JSON.parse((await call(client, "update_media", { id: s.cv, private: "false" })).content[0].text).private).toBe(false);
     expect((await call(await connect(await key("hanako")), "copy_media", { id: s.pub, private: false })).isError).toBeFalsy(); // a contributor copies, as it uploads
     // A private file into public media needs the rights of making it public: a contributor is refused, a scoped editor of its collection is not.
+    // A published entry holds photo, so the contributor opens it.
+    await call(client, "create_entry", { collection: "applications", data: { name: "B", photos: [s.photo] }, status: "published" });
     const hanako = await connect(await key("hanako"));
     expect(errorOf(await call(hanako, "copy_media", { id: s.photo, private: false }))).toMatchObject({ code: "forbidden" });
     expect((await call(hanako, "copy_media", { id: s.photo, private: "staff" })).isError).toBeFalsy();
@@ -1844,8 +1846,9 @@ describe("private files over MCP", () => {
 
   it("get_media_url answers a link for every staff role that may open the file", async () => {
     const s = await privateSite();
-    for (const client of [await connect(K), await connect(await key("hanako"))]) {
-      const r = await call(client, "get_media_url", { id: s.cv, expires: "7d" });
+    // The owner opens the draft's cv; a contributor the pdf of a published quote.
+    for (const [client, id] of [[await connect(K), s.cv], [await connect(await key("hanako")), s.quotePdf]] as const) {
+      const r = await call(client, "get_media_url", { id, expires: "7d" });
       expect((r.structuredContent as { url: string }).url).toContain("sig=");
     }
     expect(errorOf(await call(await connect(await key("sae")), "get_media_url", { id: s.quotePdf }))).toMatchObject({ code: "not_found" }); // another collection's file

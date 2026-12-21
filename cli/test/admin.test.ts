@@ -30,7 +30,7 @@ beforeEach(() => {
   setExit((code) => {
     throw new Error(`exit ${code}`);
   });
-  fetchMock = vi.fn(async () => Response.json({ user: { id: "u_1", name: "hanako", role: "contributor" } }));
+  fetchMock = vi.fn(async () => Response.json({ user: { id: "u_1", name: "hanako", roles: { "*": "contributor" }, canInvite: false, role: "contributor" } }));
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => {
@@ -59,6 +59,16 @@ describe("login", () => {
     expect(loadConfig().current).toBe("prod");
   });
 
+  it("names the role table: Logged in as <name> (<roles in prose>)", async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ user: { id: "u_1", name: "hanako", roles: { news: "editor" }, canInvite: false, role: "editor" } }));
+    await run("login", "--url", "https://cms.test", "--key", KEY, "--name", "prod");
+    expect(out.join("")).toContain("Logged in as hanako (editor in news)\n");
+    out.length = 0;
+    fetchMock.mockResolvedValueOnce(Response.json({ user: { id: "u_1", name: "hanako", roles: { "*": "reader", news: "editor", payroll: "visitor" }, canInvite: true, role: "editor" } }));
+    await run("login", "--url", "https://cms.test", "--key", KEY, "--name", "prod");
+    expect(out.join("")).toContain("Logged in as hanako (editor in news; reader in every other collection; none in payroll)\n");
+  });
+
   it("does not reject a key in an old format before sending it", async () => {
     await run("login", "--url", "https://cms.test", "--key", "fcms_admin_OLDFORMAT", "--name", "old");
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -77,7 +87,7 @@ describe("login", () => {
   it("does not print the key with --json either", async () => {
     await run("--json", "login", "--url", "https://cms.test", "--key", KEY, "--name", "prod");
     const parsed = JSON.parse(out.join(""));
-    expect(parsed).toEqual({ profile: "prod", url: "https://cms.test", keyPrefix: KEY.slice(0, 16), user: { name: "hanako", role: "contributor" }, headers: [] });
+    expect(parsed).toEqual({ profile: "prod", url: "https://cms.test", keyPrefix: KEY.slice(0, 16), user: { name: "hanako", role: "contributor", roles: { "*": "contributor" } }, headers: [] });
   });
 
   it("exits with an error without saving when verification fails (and does not print the key)", async () => {

@@ -1,17 +1,15 @@
 import { VERSION } from "../version";
 import { logAsKey } from "./activity";
-import { refuseOwnInvitation, requireManager, requireUnrestrictedKey } from "./access";
+import { isDelegate, refuseOwnInvitation, requirePeopleCaller, requireUnrestrictedKey } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, assertOptionalBoolean, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
 import { assertKeyPlace, whereOf } from "./key-auth";
 import { KEY_PREFIX_LENGTH, checkedExpiry, cliArg, generateKey, hashKey } from "./key-format";
-import { assertInvitableRole, checkedKeyLabel, createKey, keyChanged, readKeyInfo, whereForNewKey, type KeyInfo } from "./keys";
+import { assertInvitable, checkedKeyLabel, createKey, keyChanged, readKeyInfo, whereForNewKey, type KeyInfo } from "./keys";
 import { parseLimits } from "./limits";
-import { mcpRefusal, type UserRole } from "./roles";
-import { addUser, assertGrantable, assertInReach, checkedCollections, checkedName, checkedRole, findUser, type UserInfo } from "./users";
-
-const withArticle = (role: UserRole) => `${/^[aeiou]/.test(role) ? "an" : "a"} ${role}`;
+import { checkedRoles, describeRoles, mcpRefusal, rolesJson, topRole, type RoleTable } from "./roles";
+import { addUser, assertGrantable, assertInReach, assertReinvitable, checkedName, findUser, type UserInfo } from "./users";
 
 function checkedWebsite(website: unknown): string {
   if (typeof website === "string" && isWebsiteUrl(website)) return website;
@@ -23,32 +21,31 @@ function checkedWebsite(website: unknown): string {
 /**
  * Gives a person access and returns the note to send them: the same text as the CLI's `keys create --invite`. It holds a
  * one-time invitation (a ticket, not a key) that the person exchanges once for their own key. A new name
- * creates the user (role defaults to editor), a removed user's name restores them, and an active user gets another invitation
- * (their role never changes here). Every check runs before anything is written, in this order: the requested role is one
- * the caller may give, the user is in the caller's reach, no reader (readers cannot use MCP), no role change for an active
- * user, the website, the expiry, limits and where. Then addUser (new or removed user) and createKey, which check again in their writes.
- * `collections` limits a new or restored user to those collections; an active user's scope never changes here either
- * (update_user does). `expiresAt`, `limits` and `where` go to the new key (where: never wider than the caller's rule,
- * which a new key copies when where is left out).
+ * creates the user (roles default to `{ "*": "editor" }`), a removed user's name restores them (with their stored table when
+ * roles is left out: never widened by default), and an active user gets another invitation (their roles never change here).
+ * Every check runs before anything is written, in this order: the requested table is one the caller may give, the user is in
+ * the caller's reach, a delegate gives roles for a new user, the table (given or restored) is one the caller may give, no
+ * reader or submitter (they cannot use MCP), no table change for an active user, a delegate's active invitee is not wider than
+ * the delegate, the website, the expiry, limits and where. Then addUser (new or removed user) and
+ * createKey, which check again in their writes. `expiresAt`, `limits` and `where` go to the new key (where: never wider than
+ * the caller's rule, which a new key copies when where is left out).
  * No local-site warning: the CMS line shows a local URL.
  */
 export async function inviteUser(
   ctx: Ctx,
   input: {
-    user: unknown; role?: unknown; label?: unknown; website?: unknown; replace?: unknown; collections?: unknown; expiresAt?: unknown; limits?: unknown;
-    where?: unknown;
+    user: unknown; roles?: unknown; label?: unknown; website?: unknown; replace?: unknown; expiresAt?: unknown; limits?: unknown; where?: unknown;
   },
 ): Promise<{ user: UserInfo; keyId: string; invitation: string }> {
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   requireUnrestrictedKey(ctx); // before addUser writes anything
   const ref = typeof input?.user === "string" ? input.user.trim() : "";
   if (ref === "") {
     throw invalid([{ path: "user", message: "user must be a user's name or id", expected: "string", received: input?.user }]);
   }
-  const requested = input.role === undefined ? undefined : checkedRole(input.role);
+  const requested = input.roles === undefined ? undefined : checkedRoles(input.roles);
   assertOptionalBoolean(input.replace, "replace");
   const label = checkedKeyLabel(input.label);
-  const collections = input.collections === undefined ? undefined : checkedCollections(input.collections);
   // Checked here too, so a refusal comes before addUser writes a user (createKey checks them again).
   checkedExpiry(input.expiresAt, ctx.now());
   parseLimits(input.limits);
@@ -60,37 +57,39 @@ export async function inviteUser(
   if (existing) refuseOwnInvitation(ctx, existing.id);
   const active = existing && existing.removedAt === null ? existing : null;
   const name = existing ? existing.name : checkedName(ref);
-  const role = requested ?? active?.role ?? "editor";
-  assertInvitableRole(name, role);
-  if (active && role !== active.role) {
-    throw new FemtoError("conflict", `User "${active.name}" is already ${withArticle(active.role)}`, {
-      hint: `Re-inviting never changes a role: change it with update_user (CLI: femtocms users set-role ${cliArg(active.name)} ${role}).`,
+  // No default is safe for a delegate: the refusal names their own table.
+  if (requested === undefined && !existing && isDelegate(ctx)) {
+    throw invalid([{ path: "roles", message: `roles is required: give the new user's roles, within yours (${describeRoles(ctx.user!.roles)})` }]);
+  }
+  const roles: RoleTable = requested ?? existing?.roles ?? { "*": "editor" };
+  // A removed user restored with their stored table: checked like a given one.
+  if (requested === undefined && existing && !active) assertGrantable(ctx, roles);
+  assertInvitable(name, roles);
+  if (active && rolesJson(roles) !== rolesJson(active.roles)) {
+    throw new FemtoError("conflict", `User "${active.name}" already has other roles`, {
+      hint: `Re-inviting never changes roles: change them with update_user (CLI: femtocms users update ${cliArg(active.name)} --roles <table>).`,
     });
   }
-  if (active && collections !== undefined && JSON.stringify(collections) !== JSON.stringify(active.collections)) {
-    throw new FemtoError("conflict", `User "${active.name}" is already limited to ${active.collections?.join(", ") ?? "no collections (the whole site)"}`, {
-      hint: `Re-inviting never changes a scope: change it with update_user (CLI: femtocms users set-collections ${cliArg(active.name)} <a,b> or --all).`,
-    });
-  }
+  if (active) assertReinvitable(ctx, active);
   const website = input.website === undefined ? undefined : checkedWebsite(input.website);
 
-  const user = active ?? (await addUser(ctx, { name, role, collections })).user;
+  const user = active ?? (await addUser(ctx, { name, roles })).user;
   const { invitation: ticket, info } = await createKey(ctx, user.id, {
     invitation: true, label, replace: input.replace === true, expiresAt: input.expiresAt, limits: input.limits, where: input.where,
   });
   const invitation = handoverMessage({
-    siteName: ctx.siteName, url: ctx.origin, invitation: ticket, until: info.invitation!.until!, userName: user.name, role, version: VERSION, website,
+    siteName: ctx.siteName, url: ctx.origin, invitation: ticket, until: info.invitation!.until!, userName: user.name, roles: user.roles, version: VERSION, website,
   });
   return { user, keyId: info.id, invitation };
 }
 
 interface TicketRow {
   id: string; ticket_until: string | null; revoked_at: string | null; where_rule: string | null; refused_at: string | null;
-  role: UserRole; removed_at: string | null;
+  roles: string; removed_at: string | null;
 }
 
 const TICKET_SELECT =
-  "SELECT k.id, k.ticket_until, k.revoked_at, k.where_rule, k.refused_at, u.role, u.removed_at " +
+  "SELECT k.id, k.ticket_until, k.revoked_at, k.where_rule, k.refused_at, u.roles, u.removed_at " +
   "FROM keys k JOIN users u ON u.id = k.user_id WHERE k.ticket_hash = ?";
 
 const REUSE_INTERVAL_MS = 3_600_000;
@@ -147,7 +146,7 @@ export async function redeemInvitation(
     }
     throw err;
   }
-  const mcpRefused = opts?.mcp ? mcpRefusal(row.role) : null;
+  const mcpRefused = opts?.mcp ? mcpRefusal(topRole(JSON.parse(row.roles) as RoleTable)) : null;
   if (mcpRefused !== null) throw new FemtoError("forbidden", mcpRefused);
   const key = generateKey();
   const now = ctx.now().toISOString();

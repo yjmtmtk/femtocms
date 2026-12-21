@@ -1,4 +1,4 @@
-import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaff, submitterCreateDenied } from "./access";
+import { assertCanCreate, assertCanEdit, assertCanPublish, assertStaffIn, submitterCreateDenied } from "./access";
 import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from "./activity";
 import { balanceAssertion, guardRefusal, ledgerIssues, ledgerOf, lineOf, touchedGroups } from "./balance";
 import {
@@ -17,7 +17,7 @@ import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
 import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
-import { assertInScope, roleIn } from "./scope";
+import { readRoleIn, roleIn } from "./role-table";
 import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -144,15 +144,14 @@ function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
 }
 
 /**
- * Writes: a collection outside the caller's scope, then readers and the public are turned away before anything about the
- * collection is told (`check`, assertStaff by default), then a missing collection, then a missing entry. The caller then
- * checks the edit rule.
+ * Writes: a collection where the caller has no role, then readers and the public are turned away before anything about the
+ * collection is told (`check`, assertStaffIn by default: both in that order), then a missing collection, then a missing
+ * entry. The caller then checks the edit rule.
  */
 async function writeTarget(
   ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined,
-  check: (ctx: Ctx, collection: string) => void = assertStaff,
+  check: (ctx: Ctx, collection: string) => unknown = assertStaffIn,
 ): Promise<{ c: Collection; row: EntryRow }> {
-  assertInScope(ctx, collection);
   check(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(t, collection);
@@ -168,11 +167,11 @@ function assertSingle(c: Collection, verb: string): void {
 }
 
 // Public may read published entries of public collections; reader: published of any; staff: everything. The role is the
-// one the caller reads this collection with (roleIn): outside a user's scope, and for a submitter, it is "public".
+// one the caller reads this collection with (readRoleIn): where a user's table gives no role, and for a submitter, it is "public".
 // A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then, and one whose
 // unpublishAt has passed (expired) is hidden from then on.
 export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null, unpublishAt: string | null): boolean {
-  const role = roleIn(ctx, c.name);
+  const role = readRoleIn(ctx, c.name);
   if (isStaff(role)) return true;
   if (role === "public" && !c.public) return false;
   const now = ctx.now().toISOString();
@@ -218,7 +217,7 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
   const t = await targetOf(ctx, collection, idOrSlug, pre, { formerSlug: true });
   const c = liveCollection(t, collection);
   const label = idOrSlug ?? collection;
-  if (roleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
+  if (readRoleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
   const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
   if (!row || !canRead(ctx, c, row.status, row.published_at, row.unpublish_at)) throw entryNotFound(collection, label);
   return toRecord(row);
@@ -239,7 +238,7 @@ export interface ListResult { items: EntryRecord[]; limit: number; offset: numbe
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
   const now = ctx.now().toISOString();
-  const q = buildListQuery(c, params, roleIn(ctx, c.name), now, capsOf(ctx.env).list);
+  const q = buildListQuery(c, params, readRoleIn(ctx, c.name), now, capsOf(ctx.env).list);
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
   const { rows, hasMore, total } = await runPage<ListRow>(
     ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined,
@@ -326,7 +325,7 @@ async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | 
   const msg = d1ErrorText(e as Error);
   if (!/slug/i.test(msg)) return new FemtoError("conflict", "An entry with the same id already exists");
   // A submitter is told only that the slug is taken: nothing about the entry holding it (it reads as a visitor).
-  if (ctx.role === "submitter") {
+  if (roleIn(ctx, c.name) === "submitter") {
     return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint: "Use a different slug." });
   }
   const holder = await ctx.db
@@ -352,12 +351,12 @@ async function checkedWrite(ctx: Ctx, c: Collection, s: PlanStart, row: EntryRow
 
 /**
  * `pre`: the Target of (collection, null), so a single collection's existing entry is known. The Target is read without
- * the public filter, so a submitter finds its private scope collection (it reads that collection as a visitor, so
+ * the public filter, so a submitter finds a private collection of its table (it reads that collection as a visitor, so
  * getCollection would not); a submitter sets no publish times and writes no single collection.
  */
 export async function createEntry(ctx: Ctx, collection: string, input: EntryInput, pre?: Target): Promise<EntryRecord> {
   assertCanCreate(ctx, input.status ?? "draft", collection);
-  const submitter = ctx.role === "submitter";
+  const submitter = roleIn(ctx, collection) === "submitter";
   if (submitter && (input.publishedAt !== undefined || input.unpublishAt !== undefined)) {
     throw submitterCreateDenied("A submitter key cannot set publishedAt or unpublishAt");
   }
@@ -499,8 +498,7 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
 export async function putSingle(
   ctx: Ctx, collection: string, input: { data: unknown; status?: Status }, pre?: Target,
 ): Promise<EntryRecord> {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
+  assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(t, collection);
   assertSingle(c, "PUT /api/<name>");
@@ -519,8 +517,7 @@ export async function putSingle(
 export async function restoreRevision(
   ctx: Ctx, collection: string, idOrSlug: string, revisionId: string, pre?: Target,
 ): Promise<EntryRecord> {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
+  assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(t, collection);
   // An entry in the trash is not in the Target: only then is it looked up again, to say so.

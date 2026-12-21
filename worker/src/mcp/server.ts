@@ -17,8 +17,8 @@ import {
 import { FemtoError } from "../core/errors";
 import { checkMessage } from "../core/message";
 import { getRevision, listRevisions } from "../core/revisions";
-import { USER_ROLES, type UserRole } from "../core/roles";
-import { assertInScope, scopeOf } from "../core/scope";
+import { assertRoleIn } from "../core/role-table";
+import { ROLES_MOVED_HINT } from "../core/roles";
 import { checkUploadSource, decodeBase64, listMedia, MAX_MEDIA_LIMIT, updateMedia, uploadMediaBase64 } from "../core/media";
 import { createMediaLink } from "../core/media-links";
 import { uploadCollection } from "../core/media-forms";
@@ -36,7 +36,7 @@ import { deleteMedia, MAX_MEDIA_DELETE } from "../core/media-delete";
 import { emptyTrash, listTrash, restoreFromTrash, trashCollection, trashEntry } from "../core/trash";
 import { inviteUser } from "../core/invitations";
 import { createChildKey, listOwnKeys, revokeOwnKey, rotateKey } from "../core/keys";
-import { getMe, listUsers, removeUser, updateUser } from "../core/users";
+import { listUsers, removeUser, updateUser } from "../core/users";
 import { authMiddleware, ctxOf, type AuthEnv } from "../http/auth";
 import { errorBody, errorResponse } from "../http/errors";
 import { mcpChallenge } from "../oauth/metadata";
@@ -94,22 +94,20 @@ const DESTRUCTIVE = { destructiveHint: true } as const;
 const WRITE = { destructiveHint: false } as const;
 
 export function buildMcpServer(ctx: Ctx): McpServer {
-  // Tools are registered by role (spec §4.8) through the caller's rights: contributors get the staff tools; editors and
-  // managers add publish, unpublish, update_media, replace_media, restore_media_version and prune_media (a scoped editor
-  // has the first three and delete_media's force for the files private to its collections, but no prune_media:
-  // rights.anyMedia); managers add
-  // empty_trash and the people tools; admins add collections on top of what managers have. delete_media is there for
-  // every role (a contributor moves only its own unused uploads, and has no force). The core checks
-  // still run inside every tool.
+  // Tools are registered by the caller's rights (the strongest role of the table, and what it gives on public media and over
+  // people): contributors get the staff tools; editors and managers add publish, unpublish, update_media, replace_media,
+  // restore_media_version and prune_media (an editor in some collections, without "*": editor, has the first three and
+  // delete_media's force for the files private to those collections, but no prune_media: rights.anyMedia); managers add
+  // empty_trash and the people tools; admins add collections on top of what managers have. A delegate (canInvite) gets the
+  // people tools for the users they invited. delete_media is there for every role (a contributor moves only its own unused
+  // uploads, and has no force). Calls are refused per collection by the core checks, which still run inside every tool.
   // Every tool calls the same core functions as the HTTP API with the session's ctx: the role and the key decide, never the
-  // channel. People tools exist for managers and admins; a child key (every session connected through a sign-in page) reaches
+  // channel. People tools exist for managers, admins and delegates; a child key (every session connected through a sign-in page) reaches
   // at most what a manager reaches, so a prompt-injected app session can never mint an admin or change the owner, while an
   // admin's own key sent as a header reaches everyone. The core's checks carry that rule into the SQL, and destructiveHint
   // lets the client ask the human first. The key tools (every role) act on the caller's own keys only, and a child key is
   // refused there. Other people's keys and the webhook have no tools: a missing tool, not a different permission.
-  const role = getMe(ctx).role;
-  const scoped = scopeOf(ctx) !== null;
-  const rights = mcpRights(role, scoped);
+  const rights = mcpRights(ctx);
   const server = strictInputs(new McpServer(
     { name: "femtocms", version: VERSION },
     { instructions: instructions(ctx, rights), jsonSchemaValidator: new CfWorkerJsonSchemaValidator() },
@@ -121,14 +119,14 @@ export function buildMcpServer(ctx: Ctx): McpServer {
   registerPeopleTools(server, ctx, rights);
   registerKeyTools(server, ctx);
   registerActivityTool(server, ctx);
-  return cacheToolList(server, JSON.stringify([role, scoped, capsOf(ctx.env)]));
+  return cacheToolList(server, JSON.stringify([rights, capsOf(ctx.env)]));
 }
 
 /**
  * tools/list answers, per isolate: the SDK converts every tool's zod schemas to JSON Schema on each call, about half the
- * CPU of the request. The key holds everything the tools, their descriptions and schemas depend on: the role and whether
- * the user is limited to collections (the rights come from these two) and the plan's caps (the limits in descriptions).
- * Nothing else of the request goes into them (no name, site, scope list or key), and the rest is fixed in the code.
+ * CPU of the request. The key holds everything the tools, their descriptions and schemas depend on: the caller's rights
+ * (mcpRights) and the plan's caps (the limits in descriptions). Nothing else of the request goes into them (no name, site,
+ * role table or key: the table goes only into the instructions, which are not cached), and the rest is fixed in the code.
  */
 export const toolListCache = new Map<string, unknown>();
 export const MAX_TOOL_LISTS = 32;
@@ -152,13 +150,22 @@ function cacheToolList(server: McpServer, key: string): McpServer {
 // Every tool refuses an argument it does not take, by name ("Unrecognized key"), and its schema says so up front
 // (additionalProperties: false), like every HTTP JSON body (assertKnownKeys): a misspelled or removed argument is never dropped quietly. The SDK
 // would wrap a raw shape in an object that strips unknown keys, and would not check a tool without inputSchema at all.
+// A tool that takes roles names the 0.36.0 table when given role or collections, with the hint the HTTP API gives.
 function strictInputs(server: McpServer): McpServer {
   const register = server.registerTool.bind(server);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  server.registerTool = ((name: string, config: any, cb: any) =>
-    register(name, { ...config, inputSchema: z.strictObject(config.inputSchema ?? {}) }, cb)) as McpServer["registerTool"];
+  server.registerTool = ((name: string, config: any, cb: any) => {
+    const shape = config.inputSchema ?? {};
+    return register(name, { ...config, inputSchema: z.strictObject(shape, "roles" in shape ? { error: rolesMoved } : undefined) }, cb);
+  }) as McpServer["registerTool"];
   return server;
 }
+
+/** The refusal of role or collections (before 0.36.0) beside roles: the unknown keys by name, then ROLES_MOVED_HINT. */
+const rolesMoved = (issue: { code?: string; keys?: string[] }): string | undefined =>
+  issue.code === "unrecognized_keys" && issue.keys?.some((k) => k === "role" || k === "collections")
+    ? `Unrecognized key${issue.keys.length > 1 ? "s" : ""}: ${issue.keys.map((k) => `"${k}"`).join(", ")}. ${ROLES_MOVED_HINT}`
+    : undefined;
 
 const collectionName = z.string().describe("Collection name (e.g. \"news\"). Use list_collections to see the names.");
 const entryId = z.string().describe("Entry id (e_...) or slug.");
@@ -174,10 +181,10 @@ const unpublishAt = z.string().nullable().optional().describe(
 /** A key's where rule, for invite_user and create_child_key (each describes it its own way). */
 const whereRule = z.strictObject({ ip: z.array(z.string()).optional(), host: z.array(z.string()).optional() });
 // No tool over MCP gives the submitter role (a submitter's key is a public form key, set up with the CLI or the HTTP API).
-const userRole = z.enum(USER_ROLES.filter((r) => r !== "submitter") as [UserRole, ...UserRole[]]);
+/** A role table as the people tools take it: no tool gives submitter (the CLI or the HTTP API does). */
+const roleTable = z.record(z.string(), z.enum(["admin", "manager", "editor", "contributor", "reader", "visitor"]));
 /** How far the people tools reach for a manager and a child key; the same text for a root and a child key of one role. */
 const CHILD_REACH = "A manager, or any session that holds a child key (one connected through a sign-in page does),";
-const collectionScope = "The collections the user is limited to (a list of collection names, such as [\"news\", \"events\"]); an editor or contributor may be, a manager never. ";
 
 function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   server.registerTool("list_collections", {
@@ -379,8 +386,8 @@ function registerEntryTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     // A role that cannot publish has no status in its schema, so TypeScript cannot see it here: the arguments are an EntryInput.
     const input = sent as EntryInput & { data: Record<string, unknown> };
     // Counted first (registerWrite), as on every write channel (a write the limits let through counts even when refused);
-    // outside the scope it is then refused before the collection is read (a private one would read as not_found).
-    assertInScope(ctx, name);
+    // where the table gives no role it is then refused before the collection is read (a private one would read as not_found).
+    assertRoleIn(ctx, name);
     // The arguments sent go to the core as they are, so a single collection refuses slug and publishedAt by name, as PUT does.
     const collection = await getCollection(ctx, name);
     const record = collection.kind === "single" ? await putSingle(ctx, name, input) : await createEntry(ctx, name, input);
@@ -550,7 +557,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       alt: z.string().optional().describe(rights.anyMedia
         ? "Alternative text describing the image (accessibility)."
         : rights.publish
-          ? "Alternative text describing the image (accessibility). Set it here for a public file: you cannot change it later (update_media changes it on files private to your collections)."
+          ? "Alternative text describing the image (accessibility). Set it here for a public file: you cannot change it later (update_media changes it on files private to the collections where you are an editor)."
           : "Alternative text describing the image (accessibility). Set it here: a contributor cannot change it later."),
       new: z.boolean().optional().describe("true: make a second item even when the site already holds the same file (for example, to give it its own alt). Default false."),
       private: z.string().optional().describe(
@@ -610,7 +617,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     },
   }, ({ id, expires }) => run(async () => ({ ...(await createMediaLink(ctx, id, expires)) })));
 
-  // A scoped editor has these for the files private to its collections (the core decides per item: canChangeMediaOf).
+  // An editor in some collections has these for the files private to those collections (the core decides per item: canChangeMediaOf).
   const scopedNote = rights.anyMedia ? "" : SCOPED_MEDIA_NOTE;
   if (rights.publish) {
     registerWrite(server, ctx, "replace_media", {
@@ -680,7 +687,7 @@ function registerMediaTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
     registerWrite(server, ctx, "delete_media", {
       description:
         `Delete media files: pass ids (1 to ${MAX_MEDIA_DELETE})${rights.anyMedia ? "; to clear unused files in bulk, use prune_media" : ""}. ${trashNote} ` +
-        (rights.anyMedia ? "" : "Files private to your collections move whoever uploaded them; public media only when you uploaded it and no entry uses it, and never with force (it is shared across collections). ") +
+        (rights.anyMedia ? "" : "Files private to the collections where you are an editor move whoever uploaded them; public media only when you uploaded it and no entry uses it, and never with force (it is shared across collections). ") +
         "All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. " +
         "Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Without permanent, unknown or already trashed ids move nothing. " +
         permanentNote,
@@ -723,7 +730,7 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
       : rights.publish
         ? rights.anyMedia
           ? "Restore an entry or media from the trash by its id (from list_trash). An admin restores collections."
-          : "Restore an entry, a file private to your collections, or public media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections."
+          : "Restore an entry, a file private to a collection where you are an editor, or public media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections."
         : "Restore a draft you created, or media you uploaded that no entry uses, from the trash by its id (from list_trash).",
     inputSchema: {
       id: z.string().describe(rights.admin
@@ -742,61 +749,71 @@ function registerTrashTools(server: McpServer, ctx: Ctx, rights: McpRights): voi
 }
 
 function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
-  if (!rights.people) return;
-  const userRef = z.string().describe("The user's name (any case) or id (u_...). list_users shows them.");
+  if (rights.people === null) return;
+  // A delegate (people: "invitees") reaches only the users they invited, never wider than themselves; the core checks it.
+  const mine = rights.people === "invitees";
+  const userRef = z.string().describe(mine
+    ? "The user's name (any case) or id (u_...): one of the users you invited (list_users shows them)."
+    : "The user's name (any case) or id (u_...). list_users shows them.");
+  const tableNote = "roles maps collection names (and \"*\" for every other collection) to the user's role there; canInvite says whether they may invite people; invitedBy is the id of the user who invited them, or null.";
 
   server.registerTool("list_users", {
-    description:
-      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
+    description: mine
+      ? `List the users you invited, removed ones too (removedAt set): id, name, roles, canInvite, invitedBy, createdAt, removedAt. ${tableNote}`
+      : `List every user of this site, removed ones too (removedAt set): id, name, roles, canInvite, invitedBy, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access. ${tableNote}`,
     annotations: READ,
   }, () => run(async () => ({ items: await listUsers(ctx) })));
 
+  const returns =
+    "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
+    "expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. ";
   registerWrite(server, ctx, "invite_user", {
-    description:
-      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). " +
-      "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
-      "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
-      `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).`,
+    description: mine
+      ? "Give a person access to the collections you work in: creates the user when the name is new (roles is required then: at or below your own role in each collection, with at least one contributor or editor entry), brings back a removed user you invited (with their roles as they were, unless roles is given), or gives an active user you invited a new invitation (their roles never change here; use update_user). " +
+        returns + "You never give manager, admin or submitter, or the invite permission (a manager or admin does)."
+      : "Give a person access: creates the user when the name is new (roles default to {\"*\": \"editor\"}), brings back a removed user of that name (with their roles as they were, unless roles is given), or gives an active user a new invitation (their roles never change here; use update_user). " +
+        returns + `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).`,
     inputSchema: {
-      user: z.string().describe("The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
-      role: userRole.optional().describe(
-        "Role of a new or restored user. Default editor. For an active user, leave it out or give their current role: re-inviting never changes a role.",
-      ),
+      user: z.string().describe(mine
+        ? "The person's name (a new name creates the user), or the name or id (u_...) of a user you invited."
+        : "The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
+      roles: roleTable.optional().describe(mine
+        ? "Roles of a new or restored user, at or below your own role in each collection, such as {\"news\": \"contributor\"}. Required for a new user. For an active user, leave it out or give their current roles: re-inviting never changes roles."
+        : "Roles of a new or restored user, such as {\"*\": \"editor\"} or {\"news\": \"editor\", \"column\": \"contributor\"}. For an active user, leave it out or give their current roles: re-inviting never changes roles."),
       label: z.string().optional().describe("What the key is for, e.g. \"claude.ai\" (at most 64 characters). Optional."),
-      collections: z.array(z.string()).optional().describe(
-        "Limit a new or restored user to these collections (a list of collection names, such as [\"news\", \"events\"]); leave out for the whole site. An active user's scope never changes here; use update_user.",
-      ),
       expiresAt: z.string().optional().describe("When the new key stops working: a date (ends that UTC day) or a date-time with a zone, in the future. Leave out for a key that never expires."),
       limits: z.array(z.string()).optional().describe("Write limits of the new key, such as [\"5/minute\", \"100/day\"] (per: minute, hour, day, month or year; up to three). Leave out for none."),
       where: whereRule.optional().describe(
         "Where the new key may be used from: { ip: [\"203.0.113.0/24\"], host: [\"admin.example.com\"] } (each optional; every kind given must match). Leave out for anywhere, or, when your own key has a rule, for the same rule; it can never be wider than yours.",
       ),
       website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to the invitation."),
-      replace: z.boolean().optional().describe(
-        "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
+      replace: z.boolean().optional().describe(mine
+        ? "true also revokes the user's other keys (for a lost or leaked key). Default false."
+        : "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
       ),
     },
     annotations: DESTRUCTIVE,
   }, (args, ctx) => inviteUser(ctx, args));
 
   registerWrite(server, ctx, "update_user", {
-    description:
-      `Rename a user, change their role and/or the collections they are limited to. ${CHILD_REACH} changes only managers, editors and contributors and gives only those roles; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).`,
+    description: mine
+      ? "Rename a user you invited and/or replace their roles (the whole table), at or below your own role in each collection. You never give manager, admin or submitter, or canInvite (a manager or admin gives it)."
+      : `Rename a user, replace their roles (the whole table), and give or take away canInvite (the invite permission: the user invites people into their own collections, at or below their own role there). ${CHILD_REACH} changes only managers and users with a contributor or editor entry, and gives only those; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does). invitedBy: null makes an invitee independent (an admin's own key only): afterwards they may be given canInvite. When a change narrows a user who invited others, the answer's widerInvitees names the invitees who now have more than they do.`,
     inputSchema: {
       user: userRef,
-      role: userRole.optional().describe("The new role."),
+      roles: roleTable.optional().describe("The new roles, replacing the whole table, such as {\"*\": \"reader\", \"news\": \"editor\"}. Leave out to keep the current ones."),
       name: z.string().optional().describe("The new name (unique in any case)."),
-      collections: z.array(z.string()).nullable().optional().describe(
-        collectionScope + "null removes the limit (the whole site; a manager always has it). Leave out to keep the current ones.",
-      ),
+      canInvite: z.boolean().optional().describe("true lets the user invite people into their own collections (a manager or admin gives it); false takes it away. Leave out to keep it."),
+      invitedBy: z.null().optional().describe("null makes an invitee independent (an admin's own key only). null is the only value."),
     },
     annotations: DESTRUCTIVE,
-  }, async ({ user, role, name, collections }, ctx) => ({ user: await updateUser(ctx, user, { role, name, collections }) }));
+  }, ({ user, roles, name, canInvite, invitedBy }, ctx) => updateUser(ctx, user, { roles, name, canInvite, invitedBy }));
 
   registerWrite(server, ctx, "remove_user", {
-    description:
-      `Remove a user and revoke all of their keys at once. ${CHILD_REACH} removes only managers, editors and contributors; an admin's own key removes anyone but the owner. ` +
-      "Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
+    description: mine
+      ? "Remove a user you invited and revoke all of their keys at once. Their entries keep their name. invite_user with the same name brings them back with a new invitation."
+      : `Remove a user and revoke all of their keys at once. ${CHILD_REACH} removes only managers, editors and contributors; an admin's own key removes anyone but the owner. ` +
+        "Their entries keep their name. invite_user with the same name brings them back with a new invitation.",
     inputSchema: { user: userRef },
     annotations: DESTRUCTIVE,
   }, async ({ user }, ctx) => ({ user: await removeUser(ctx, user) }));

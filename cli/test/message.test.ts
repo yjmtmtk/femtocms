@@ -25,7 +25,7 @@ function fake() {
     calls.push({ method, path: url.pathname, message: new Headers(init?.headers).get("femtocms-message") });
     if (method === "GET" && /^\/api\/collections\/[^/]+$/.test(url.pathname)) return Response.json({ name: "news", kind: "list", fields: [{ name: "title", type: "text" }] });
     if (method === "POST" && url.pathname === "/api/media/uploads") return Response.json({ uploadId: "s_1", partSize: 33554432, partCount: 3 });
-    return Response.json({ id: "x", name: "x", items: [], user: { id: "u", name: "x", role: "editor" }, key: "fcms_x", info: { id: "k_1", user: { id: "u", name: "x" } }, deleted: [], trashed: [], version: 2, collections: 0, entries: 0, media: 0 });
+    return Response.json({ id: "x", name: "x", items: [], user: { id: "u", name: "x", roles: { "*": "editor" }, role: "editor" }, key: "fcms_x", info: { id: "k_1", user: { id: "u", name: "x" } }, deleted: [], trashed: [], version: 2, collections: 0, entries: 0, media: 0 });
   }) as typeof fetch;
   return { calls, fetchImpl, client: (message?: string) => new FemtoClient({ url: "https://cms.test", key: "fcms_x" }, fetchImpl, { message }) };
 }
@@ -79,10 +79,8 @@ function commandList(file: (name: string, text: string) => string): [string, str
       ["media prune", ["media", "prune", "--apply"]],
       ["trash restore", ["trash", "restore", "e_1"]],
       ["trash empty", ["trash", "empty"]],
-      ["users add", ["users", "add", "ken", "--role", "editor"]],
-      ["users set-role", ["users", "set-role", "ken", "editor"]],
-      ["users set-collections", ["users", "set-collections", "ken", "news"]],
-      ["users rename", ["users", "rename", "ken", "kenji"]],
+      ["users add", ["users", "add", "ken", "--roles", "editor"]],
+      ["users update", ["users", "update", "ken", "--roles", "news=editor", "--name", "kenji"]],
       ["users remove", ["users", "remove", "ken"]],
       ["keys create", ["keys", "create", "ken"]],
       ["keys revoke", ["keys", "revoke", "k_1"]],

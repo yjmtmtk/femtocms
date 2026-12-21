@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { guardedDb } from "./d1";
 import type { KeyLimit } from "./limits";
-import type { Role, UserRole } from "./roles";
+import type { Role, RoleTable, UserRole } from "./roles";
 import type { Collection } from "./types";
 import type { From, WhereRule } from "./where";
 
@@ -11,11 +11,12 @@ import type { From, WhereRule } from "./where";
  */
 export interface CollectionMemo { all: Collection[] | null; byName: Map<string, Collection | null> }
 
-/** The user behind the calling key. */
+/** The user behind the calling key. `role` is the strongest role of `roles` (topRole); `roles` is the user's role table. */
 export interface CallerUser {
   id: string; name: string; role: UserRole;
-  /** The collections the user is limited to (editor, contributor, reader, submitter), or null for all of them. */
-  collections: readonly string[] | null;
+  roles: RoleTable;
+  /** Whether the user may invite people (a delegate). */
+  canInvite: boolean;
 }
 
 /**
@@ -53,7 +54,13 @@ export interface Ctx {
   from?: From;
 }
 
-export function createCtx(env: Env, origin: string, role: Role, user?: { id: string; name: string; collections?: readonly string[] | null }, key?: CallerKey): Ctx {
+/**
+ * A context. `user.roles` defaults to `{ "*": role }` and `user.canInvite` to false: only internal and test contexts leave them
+ * out (a key caller passes the user's stored table, whose topRole is `role`).
+ */
+export function createCtx(
+  env: Env, origin: string, role: Role, user?: { id: string; name: string; roles?: RoleTable; canInvite?: boolean }, key?: CallerKey,
+): Ctx {
   return {
     env,
     db: guardedDb(env.DB),
@@ -61,7 +68,9 @@ export function createCtx(env: Env, origin: string, role: Role, user?: { id: str
     siteName: env.SITE_NAME,
     origin,
     role,
-    user: user && role !== "public" ? { id: user.id, name: user.name, role, collections: user.collections ?? null } : null,
+    user: user && role !== "public"
+      ? { id: user.id, name: user.name, role, roles: user.roles ?? { "*": role }, canInvite: user.canInvite ?? false }
+      : null,
     key: key && role !== "public" ? key : null,
     now: () => new Date(),
     memo: { all: null, byName: new Map() },

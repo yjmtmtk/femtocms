@@ -2,6 +2,54 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.36.0 (2026-12-21)
+
+Each user now has one role table, a role per collection plus `"*"` for every other collection, in place of the role and scope pair, and a user with the new invite permission (`canInvite`, a delegate) adds and manages their own people, never wider than themselves and one level deep. A person who edits their department's collections and reads the rest is one user, and a department head onboards their team without rights over everyone, a step toward one femtocms that a whole company uses with each department running its own part. Database version 19.
+
+### Action needed
+
+- Run femtocms upgrade (database version 19). Existing users move to role tables by themselves: a user without collections gets {"*": "<role>"}, a user limited to collections gets that role in each of them.
+- CLI: users add and users update take --roles (news=editor,column=editor, or a bare role for every other collection); --role and --collections are refused with a hint. users set-role, users set-collections and users rename are removed: use users update <name> --roles ... / --name <new>.
+- HTTP API: POST and PATCH /api/users take roles (a table such as {"*": "reader", "news": "editor"}) in place of role and collections, which are refused (422) with a hint. Users in answers and exports have roles, canInvite and invitedBy in place of role and collections.
+- MCP: invite_user and update_user take roles in place of role and collections, which are refused with a hint. Clients read the new schema on connect.
+- Usage: GET /api/usage, femtocms usage and MCP get_usage count entries, revisions and private files only in the collections the key reads. A script that needs the whole site's numbers uses a key whose table has "*" and no visitor entry (a manager's or admin's key does).
+
+### Added
+
+- **Role tables.** `roles` is `{ "<collection>": role, "*": role }`. A specific entry wins over `"*"`, upward or downward (`{"*": "reader", "news": "editor"}`, `{"*": "editor", "payroll": "reader"}`), and `visitor` takes one collection out of a `"*"` of reader or above (`{"*": "reader", "payroll": "visitor"}`), collections made later included. A manager or admin is exactly `{"*": "manager"}` or `{"*": "admin"}`; a submitter names its collections only. An invalid table is `422 validation_failed` with each issue on `roles.<key>`. Where the table gives no role, a write is `403` `This key has no role in "<collection>"`, and a refusal inside a collection starts its hint with `Your role in "<collection>" is <role>.` when the table has more than one entry. The strongest role of the table decides what names no collection (`/mcp`, child keys, being invited, the media list, the log's view).
+- **Delegated invites.** A manager or admin gives `canInvite` (`--can-invite` / `--no-can-invite`, HTTP and MCP `canInvite`) to a contributor or editor. The delegate adds, changes, removes and restores the users they invite (`invitedBy` names the delegate), invites them (invitations only, never plain keys), lists them and lists and revokes their keys; every table they give is at most their own in each collection and in `"*"` (`A user you invite gets no more than you have`, with the keys where it is wider). An invitee can never hold `canInvite`; a delegate's writes are guarded against the delegate changing meanwhile.
+- **Independent invitees.** An admin's own key clears `invitedBy` (`users update <name> --independent`, `{"invitedBy": null}`, MCP `update_user`), alone or with `canInvite` in the same call; the user then leaves the delegate's reach and may become a delegate.
+- **`widerInvitees`.** A change that narrows a delegate answers the names of the invitees now wider than them, in the answer (`users update` prints `Now wider than <name>: ...`) and in the `user.update` row; nobody is narrowed by it.
+- **A delegate's log view:** while they hold `canInvite`, the `user.*` and `key.*` rows of their invitees (a `key.reuse` included), without `keyId` or `connection`.
+- `users update <name> [--roles] [--can-invite | --no-can-invite] [--independent] [--name]`, and `users list` columns roles (short form), invites and invited by.
+- MCP sessions pinned for an editor in one collection who reads the rest, and for a delegate.
+
+### Changed
+
+- **Database version 19.** Migration `0017_v19.sql` rebuilds `users` with `roles` (canonical JSON: `"*"` first, then names sorted), `can_invite` and `invited_by`, maps each role and scope as above, keeps rowids and keys, and deletes nothing. Authenticating a request still reads one statement, and no request reads more of D1.
+- **Who manages whom.** A manager's reach is `{"*": "manager"}` or a table of reader, contributor, editor and visitor entries with at least one contributor or editor (a person's reader entries beside their work are in reach; a table of readers only is a service account for an admin). A delegate's reach is the users they invited.
+- **Media rights** follow the table: editor rights on public media need `"*": editor` (or a manager or admin), and any other table with a contributor or editor entry has a contributor's there; a private file follows the role in its collection. Prune moves only files private to the collections where the caller is an editor. Refusals say `with "*": editor` where they said "without a scope".
+- **The activity log's staff view** holds the rows of collections where the caller is a contributor or editor (not those where they only read), plus public media rows; a manager hides the key rows of users outside a manager's reach by their current tables.
+- **Usage** (`GET /api/usage`, `femtocms usage`, MCP `get_usage`) counts entries, drafts, trashed entries, revisions and private files only in the collections the caller reads, so `{"news": "editor"}` or `{"*": "editor", "payroll": "visitor"}` no longer sees the rest; public media, unfinished uploads and the database size stay the whole site's. A table with `"*"` and no `visitor` entry, a manager and an admin get the same numbers as before.
+- **`GET /api/me`** answers `{ user: { id, name, roles, canInvite, role } }`, `role` being the strongest role.
+- **MCP:** the tool list follows the caller's rights (strongest role, editor rights on public media, people: all, invitees or none), and the `tools/list` cache is keyed by those rights and the plan's caps; the instructions name the table (`Your roles: editor in news; reader in every other collection.`); `update_user` takes `canInvite` and `invitedBy: null`; a delegate gets the people tools for their invitees.
+- **Export and import** carry `roles`, `canInvite` and `invitedBy`; a file from 0.35.x (`role` and `collections`) imports mapped as the migration maps it, and a table is stored canonically whatever order the file gives. Import refuses both shapes in one user, `invitedBy` naming no user of the file or the user itself, and `invitedBy` with `canInvite: true`.
+- `login` prints the table (`Logged in as hanako (editor in news)`); the invitation note names it (`as hana (editor in news)`, with the line of the strongest role); `femtocms php`'s render user is `{"*": "reader"}`; the form guides use `--roles inquiries=submitter` and `--roles reservations=reader`.
+- [Reference](docs/reference.md): "Scope" is replaced by "Role table: a role per collection", with a new "Delegated invites" section; the users, activity log, media, CLI, HTTP API, MCP, export and database version sections follow. The README gains "a department runs its own part".
+
+### Removed
+
+- `users set-role`, `users set-collections`, `users rename`, and the `--role` and `--collections` options (refused with a hint naming `--roles` and `users update`).
+- `role` and `collections` in HTTP user bodies and MCP `invite_user` / `update_user` (refused with the hint), and in user answers and exports.
+- Internal: `core/scope.ts`, `checkedRole`, `checkedCollections`, `assertScopeFitsRole`, `SCOPED_ROLES`, `MANAGER_ROLES`, `canManageRole`.
+
+### Decisions
+
+- **One JSON column, not a side table.** The authentication statement already reads the user's row, so the table comes with it at no extra read, and a change stays one guarded `UPDATE`.
+- **manager and admin stay site-wide**, and `submitter` stays a form's service user that never mixes with reads: a public key must never read.
+- **Never wider than the creator, one level deep**, as for child keys. A narrowed delegate's invitees are named, never narrowed silently; an admin decides.
+- **The MCP tool list follows the strongest role**, and calls are refused per collection, so a site has a handful of tool lists and the refusals stay exact.
+
 ## 0.35.0 (2026-12-21)
 
 An internal reorganization: the largest files of the Worker, the MCP server and the CLI are split by job, rules that were written out in several places are written once, and the tests share their fixtures. Nothing a caller sees changes, except the removals listed below, which drop code kept for releases older than 0.21.0 and 0.6. Database version 18.

@@ -1,11 +1,11 @@
-// Every content write is decided here, by role (spec §4.2). Readers and the public are turned away like
-// requireAdmin would (unauthorized without a key, else forbidden). A submitter only creates drafts in a list collection
-// of its scope; a contributor writes only drafts, and only its own; editors, managers and admins write anything.
-// Readers, submitters and contributors can never change what the public site shows.
+// Every content write is decided here, by the caller's role in the collection (spec §4.2; the role table since 0.36.0).
+// Readers and the public are turned away like requireAdmin would (unauthorized without a key, else forbidden). A submitter
+// only creates drafts in a list collection its table names; a contributor writes only drafts, and only its own; editors,
+// managers and admins write anything. Readers, submitters and contributors can never change what the public site shows.
 import type { CallerKey, CallerUser, Ctx } from "./context";
 import { FemtoError, authRequired } from "./errors";
-import { canManagePeople, canPublish, isStaff } from "./roles";
-import { assertInScope, scopeOf } from "./scope";
+import { assertRoleIn, publicMediaRole, roleIn } from "./role-table";
+import { canManagePeople, canPublish, isStaff, type Role } from "./roles";
 import type { Status } from "./types";
 
 interface Owned { status: Status; createdBy: string | null }
@@ -16,99 +16,113 @@ const deny = (message: string, hint: string) => new FemtoError("forbidden", mess
 const isOwn = (ctx: Ctx, entry: Owned): boolean =>
   ctx.user !== null && entry.createdBy !== null && entry.createdBy === ctx.user.id;
 
-/** Contributor, editor, manager or admin: drafts, revisions, the trash list, media list and preview URLs. */
+const STAFF_MESSAGE = "This operation requires the contributor, editor, manager or admin role";
+const staffHint = (role: Role): string =>
+  role === "submitter"
+    ? "A submitter key can only create drafts in its collections (POST /api/<collection>)."
+    : "A reader can only read published entries. Ask an admin to do this, or to change your role.";
+
+/** Contributor, editor, manager or admin (in some collection: the strongest role): drafts, revisions, the trash list, media list and preview URLs. */
 export function assertStaff(ctx: Ctx): void {
   if (isStaff(ctx.role)) return;
   if (ctx.role === "public") throw authRequired();
-  throw deny(
-    "This operation requires the contributor, editor, manager or admin role",
-    ctx.role === "submitter"
-      ? "A submitter key can only create drafts in its collections (POST /api/<collection>)."
-      : "A reader can only read published entries. Ask an admin to do this, or to change your role.",
-  );
+  throw deny(STAFF_MESSAGE, staffHint(ctx.role));
+}
+
+/** A refusal's hint for the role in `collection`: prefixed by `Your role in "<c>" is <role>. ` when the table has more than one entry. */
+const inHint = (ctx: Ctx, collection: string, role: Role, hint: string): string =>
+  ctx.user && Object.keys(ctx.user.roles).length > 1 ? `Your role in "${collection}" is ${role}. ${hint}` : hint;
+
+/**
+ * A staff role in `collection`: assertRoleIn (no role there is refused first, whatever the role elsewhere), then a role below
+ * contributor there is refused with assertStaff's message. Returns the role in the collection.
+ */
+export function assertStaffIn(ctx: Ctx, collection: string): Role {
+  assertRoleIn(ctx, collection);
+  const role = roleIn(ctx, collection);
+  if (isStaff(role)) return role;
+  if (role === "public") throw authRequired();
+  throw deny(STAFF_MESSAGE, inHint(ctx, collection, role, staffHint(role)));
 }
 
 /** The refusal of a submitter's create that is not a plain draft in a list collection. */
 export const submitterCreateDenied = (message: string): FemtoError =>
   deny(message, "A submitter key only creates drafts in a list collection.");
 
-// The asserts below that take `collection` check the caller's scope first (assertInScope): outside it every write is
-// refused, whatever the role.
+// The asserts below that take `collection` judge the caller's role in it (assertStaffIn): where the table gives no role,
+// every write is refused, whatever the role elsewhere.
 
 export function assertCanPublish(ctx: Ctx, collection: string): void {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
-  if (canPublish(ctx.role)) return;
+  const role = assertStaffIn(ctx, collection);
+  if (canPublish(role)) return;
   throw deny(
     "Publishing or unpublishing requires the editor, manager or admin role",
-    "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it.",
+    inHint(ctx, collection, role, "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it."),
   );
 }
 
 /**
- * A submitter passes only for a draft (createEntry also refuses its publish times and a single collection); everyone
- * else needs staff, and publish for a published entry.
+ * A submitter (in this collection) passes only for a draft (createEntry also refuses its publish times and a single
+ * collection); everyone else needs staff, and publish for a published entry.
  */
 export function assertCanCreate(ctx: Ctx, status: Status, collection: string): void {
-  assertInScope(ctx, collection);
-  if (ctx.role === "submitter") {
+  assertRoleIn(ctx, collection);
+  if (roleIn(ctx, collection) === "submitter") {
     if (status === "draft") return;
     throw submitterCreateDenied("A submitter key cannot publish");
   }
-  assertStaff(ctx);
+  assertStaffIn(ctx, collection);
   if (status === "published") assertCanPublish(ctx, collection);
 }
 
 /** Editors, managers and admins edit anything; a contributor edits only drafts it created. */
 export function assertCanEdit(ctx: Ctx, entry: Owned, collection: string): void {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
-  if (canPublish(ctx.role)) return;
+  const role = assertStaffIn(ctx, collection);
+  if (canPublish(role)) return;
   if (entry.status === "published") {
     throw deny(
       "Editing a published entry requires the editor, manager or admin role",
-      "A contributor cannot change what is published. Ask an editor, manager or admin to change it.",
+      inHint(ctx, collection, role, "A contributor cannot change what is published. Ask an editor, manager or admin to change it."),
     );
   }
   if (!isOwn(ctx, entry)) {
     throw deny(
       "A contributor can only edit drafts they created",
-      "Create your own draft, or ask an editor, manager or admin to change this one.",
+      inHint(ctx, collection, role, "Create your own draft, or ask an editor, manager or admin to change this one."),
     );
   }
 }
 
 /** Trash or restore: the edit rule, judged on the entry's stored status (trashing does not change it). */
 export function assertCanTrash(ctx: Ctx, entry: Owned, collection: string): void {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
-  if (canPublish(ctx.role)) return;
+  const role = assertStaffIn(ctx, collection);
+  if (canPublish(role)) return;
   if (entry.status === "published") {
     throw deny(
       "Trashing or restoring a published entry requires the editor, manager or admin role",
-      "A contributor cannot change what is published. Ask an editor, manager or admin to do this.",
+      inHint(ctx, collection, role, "A contributor cannot change what is published. Ask an editor, manager or admin to do this."),
     );
   }
   assertCanEdit(ctx, entry, collection);
 }
 
 /**
- * Media is shared across collections, so a user limited to some collections (an editor or contributor: a manager or admin
- * never is) has a contributor's rights on public media: it cannot break a page outside its scope. Only an unscoped editor, manager or admin changes, trashes, restores or prunes
- * any media; the site-wide actions (prune) ask this.
+ * Media is shared across collections, so editor rights on public media need `"*": editor` (or the manager or admin role):
+ * an editor of some collections has a contributor's rights on it (publicMediaRole), so it cannot break a page where it may
+ * not publish. The site-wide actions (prune) ask this.
  */
-export const canChangeAnyMedia = (ctx: Ctx): boolean => canPublish(ctx.role) && scopeOf(ctx) === null;
+export const canChangeAnyMedia = (ctx: Ctx): boolean => publicMediaRole(ctx) === "editor";
 
 /**
- * Whether the caller has an editor's rights on a media item: an editor, manager or admin without a scope on any item; an
- * editor limited to some collections on a file private to one of them (only that collection shows it). `collection` is the item's (null: public).
+ * Whether the caller has an editor's rights on a media item: on public media (`collection` null) the public media role
+ * editor; on a file private to a collection, the editor role or above in that collection (only that collection shows it).
  */
 export const canChangeMediaOf = (ctx: Ctx, collection: string | null): boolean =>
-  canPublish(ctx.role) && (scopeOf(ctx) === null || (collection !== null && scopeOf(ctx)!.includes(collection)));
+  collection === null ? canChangeAnyMedia(ctx) : canPublish(roleIn(ctx, collection));
 
-/** Who a media refusal names without those rights: a contributor, or an editor whose scope gives it those rights. */
+/** Who a media refusal names without those rights: a contributor, or an editor in some collections (not with `"*": editor`). */
 export const limitedMediaWho = (ctx: Ctx): string =>
-  ctx.role === "contributor" ? "A contributor" : "An editor limited to some collections";
+  ctx.role === "contributor" ? "A contributor" : "An editor in some collections";
 
 /**
  * Copying a file private to `collection` into public media: the rights of making it public in place (canChangeMediaOf).
@@ -117,8 +131,8 @@ export const limitedMediaWho = (ctx: Ctx): string =>
 export function assertCanCopyPublic(ctx: Ctx, collection: string): void {
   if (canChangeMediaOf(ctx, collection)) return;
   throw deny(
-    "Copying a private file into public media requires an editor's rights on it: the editor, manager or admin role without a scope, " +
-      "or an editor whose scope includes the file's collection (the same rights as making it public)",
+    "Copying a private file into public media requires an editor's rights on it: the editor role or above in the file's collection " +
+      "(the same rights as making it public)",
     `${limitedMediaWho(ctx)} may copy it into another collection it may upload into: {"private": "<collection>"} ` +
       "(femtocms media copy <id> --private <collection>). To make it public, ask an editor, manager or admin.",
   );
@@ -131,11 +145,19 @@ export function assertCanCopyPublic(ctx: Ctx, collection: string): void {
 export function assertCanChangeMedia(ctx: Ctx, collection: string | null): void {
   assertStaff(ctx);
   if (canChangeMediaOf(ctx, collection)) return;
+  if (collection !== null && canPublish(ctx.role)) {
+    // An editor elsewhere ("*": editor with payroll: reader too): what is missing is the role in this file's collection.
+    const role = roleIn(ctx, collection);
+    throw deny(
+      `Changing a file private to "${collection}" (alt text, making it public, replacing the file or restoring a version) requires the editor role or above there: you are ${role === "public" ? "visitor" : role} in "${collection}"`,
+      `Upload a new file instead, or ask an editor of "${collection}", a manager or an admin to change it.`,
+    );
+  }
   throw deny(
     "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role" +
-      (canPublish(ctx.role) ? " without a scope (media is shared across collections)" : ""),
+      (canPublish(ctx.role) ? ' with "*": editor (public media is shared across collections)' : ""),
     canPublish(ctx.role)
-      ? "A user limited to some collections sets alt text when uploading and can upload a new file instead. To change existing media, ask a manager or admin."
+      ? 'An editor in some collections sets alt text when uploading and can upload a new file instead. To change existing media, ask a user with "*": editor, a manager or an admin.'
       : "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",
   );
 }
@@ -169,6 +191,20 @@ export function requireManager(ctx: Ctx): void {
   if (canManagePeople(ctx.role)) return;
   if (ctx.role === "public") throw authRequired();
   throw new FemtoError("forbidden", "This operation requires the manager or admin role", { hint: "Ask a manager or admin to do this." });
+}
+
+/** A delegate: a user caller with canInvite who is not a manager or admin. They manage only the users they invited. */
+export function isDelegate(ctx: Ctx): boolean {
+  return ctx.user !== null && ctx.user.canInvite && !canManagePeople(ctx.role);
+}
+
+/** Manager, admin or delegate: adding, changing and removing people (the core narrows a delegate to their invitees). */
+export function requirePeopleCaller(ctx: Ctx): void {
+  if (canManagePeople(ctx.role) || isDelegate(ctx)) return;
+  if (ctx.role === "public") throw authRequired();
+  throw new FemtoError("forbidden", "This operation requires the manager or admin role", {
+    hint: "Ask a manager or admin to do this, or to give you the invite permission.",
+  });
 }
 
 // Key gates: who may create, change or manage keys.

@@ -267,7 +267,7 @@ describe("PATCH /api/keys/:id", () => {
     expect(await errorOf(await patch(mgr.id, { where: null }, { key: ed.key }))).toMatchObject({ status: 403, message: "This operation requires the manager or admin role" });
     const ownerId = await ownerKeyId();
     expect(await errorOf(await patch(ownerId, { where: null }, { key: mgr.key }))).toMatchObject({ status: 403, message: "A manager cannot change an admin" });
-    await addUser(owner(), { name: "boss", role: "admin" });
+    await addUser(owner(), { name: "boss", roles: { "*": "admin" } });
     const boss = await createKey(owner(), "boss");
     expect(await errorOf(await patch(ownerId, { where: { host: ["cms.test"] } }, { key: boss.key }))).toMatchObject({ status: 403, code: "forbidden", message: OWNER_ONLY });
     await env.DB.prepare("UPDATE keys SET limits = ? WHERE id = ?").bind('[{"count":5,"per":"minute"}]', mgr.id).run();
@@ -323,7 +323,7 @@ describe("inviteUser with where", () => {
     await expect(inviteUser(limitedMgr(), { user: "dee", where: { ip: ["203.0.113.0/24"] } })).rejects.toMatchObject({ code: "forbidden", message: WIDER });
     await expect(inviteUser(limitedMgr(), { user: "dee", where: null })).rejects.toMatchObject({ code: "forbidden", message: WIDER });
     // A removed user is not restored either.
-    await addUser(owner(), { name: "gone", role: "editor" });
+    await addUser(owner(), { name: "gone", roles: { "*": "editor" } });
     await env.DB.prepare("UPDATE users SET removed_at = ? WHERE name = 'gone'").bind(NOW).run();
     await expect(inviteUser(limitedMgr(), { user: "gone", where: null })).rejects.toMatchObject({ code: "forbidden" });
     expect((await env.DB.prepare("SELECT removed_at FROM users WHERE name = 'gone'").first<{ removed_at: string | null }>())!.removed_at).toBe(NOW);

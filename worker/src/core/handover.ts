@@ -1,8 +1,8 @@
 // Pure module: the CLI and the Worker import this. No Env / D1 / Ctx / cloudflare:* imports, no Node APIs.
-import type { UserRole } from "./roles";
+import { describeRoles, topRole, type RoleTable, type UserRole } from "./roles";
 
-/** Readers and submitters cannot use MCP, so they get no handover message. */
-export type HandoverRole = Exclude<UserRole, "reader" | "submitter">;
+/** Readers and submitters cannot use MCP, so they get no handover message: the line is that of the strongest role of the rest. */
+type HandoverRole = Exclude<UserRole, "reader" | "submitter">;
 
 export interface HandoverInput {
   siteName: string;
@@ -14,7 +14,8 @@ export interface HandoverInput {
   until: string;
   /** The name of the person the invitation is for, printed as stored. */
   userName: string;
-  role: HandoverRole;
+  /** The person's role table; its strongest role is not reader or submitter (the caller refuses those first). */
+  roles: RoleTable;
   /** This package's version: it selects the docs the receiving AI reads. */
   version: string;
   /** The public website whose pages show the CMS content. The line is left out without it. */
@@ -51,7 +52,7 @@ const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
  */
 export function handoverMessage(input: HandoverInput): string {
   const lines = [
-    `You are invited to the femtocms CMS "${oneLine(input.siteName)}", as ${input.userName} (${input.role}).`,
+    `You are invited to the femtocms CMS "${oneLine(input.siteName)}", as ${input.userName} (${describeRoles(input.roles)}).`,
     `CMS:        ${input.url}`,
   ];
   if (input.website !== undefined) lines.push(`Website:    ${input.website}   (its pages show the CMS content)`);
@@ -64,7 +65,7 @@ export function handoverMessage(input: HandoverInput): string {
     KEY_STORAGE_LINE,
     "How to use femtocms (MCP, HTTP API or CLI):",
     `  https://unpkg.com/femtocms@${input.version}/docs/reference.md`,
-    ROLE_LINE[input.role],
+    ROLE_LINE[topRole(input.roles) as HandoverRole],
     "Keep this invitation private.",
   );
   return lines.join("\n");

@@ -7,6 +7,7 @@ import { isObject, SLUG_RE } from "./ids";
 import type { RefLookups } from "./lookups";
 import { acceptMatches } from "./media";
 import { revisionStatements } from "./revisions";
+import { roleIn } from "./role-table";
 import type { Collection, FieldDef, Status } from "./types";
 import { uniqueGuard, uniqueIssues } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -171,12 +172,12 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
 /**
  * Plans one write of `row` (null for a create): the role checks that need the row (they throw `forbidden`), parsing,
  * validation, the merge and the date windows. No D1 call. The caller's earlier checks stay its own: the
- * role checks that need no row (assertStaff, assertCanCreate, assertCanPublish on publish and unpublish) and the target.
+ * role checks that need no row (assertStaffIn, assertCanCreate, assertCanPublish on publish and unpublish) and the target.
  */
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
   const now = ctx.now().toISOString();
   switch (op.op) {
-    case "create": return startCreate(c, op.input, op.id, now, ctx.role === "submitter");
+    case "create": return startCreate(c, op.input, op.id, now, roleIn(ctx, c.name) === "submitter");
     case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now);
     case "publish": return startPublish(c, needRow(row, op.op), op, now);
     case "unpublish": {

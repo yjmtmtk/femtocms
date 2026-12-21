@@ -9,7 +9,7 @@ const SECRET = "fcms_" + "s".repeat(32);
 const PROFILE = { url: "https://cms.example.workers.dev", key: "fcms_admin" };
 
 interface Call { method: string; path: string; json?: unknown }
-function server(opts: { users?: { name: string; role: string; removedAt: string | null }[]; hrefs?: Record<string, string | null> } = {}) {
+function server(opts: { users?: { name: string; roles: Record<string, string>; removedAt: string | null }[]; hrefs?: Record<string, string | null> } = {}) {
   const calls: Call[] = [];
   const users = opts.users ?? [];
   const hrefs = opts.hrefs ?? { news: "https://lp.test/news/{slug}", about: null };
@@ -19,7 +19,7 @@ function server(opts: { users?: { name: string; role: string; removedAt: string 
     calls.push({ method, path, json: typeof init?.body === "string" ? JSON.parse(init.body) : undefined });
     if (path === "/api/collections") return Response.json({ items: Object.entries(hrefs).map(([name, href]) => ({ name, kind: "list", href })) });
     if (method === "GET" && path === "/api/users") return Response.json({ items: users });
-    if (method === "POST" && path === "/api/users") return Response.json({ user: { id: "u_sr", name: "site-render", role: "reader" }, restored: false }, { status: 201 });
+    if (method === "POST" && path === "/api/users") return Response.json({ user: { id: "u_sr", name: "site-render", roles: { "*": "reader" } }, restored: false }, { status: 201 });
     if (method === "POST" && path === "/api/users/site-render/keys") {
       return Response.json({ key: SECRET, info: { id: "k_123", label: "femtocms.php", user: { name: "site-render" } } }, { status: 201 });
     }
@@ -64,7 +64,7 @@ describe("femtocms php --out", () => {
     expect(s.calls).toEqual([
       { method: "GET", path: "/api/collections", json: undefined },
       { method: "GET", path: "/api/users", json: undefined },
-      { method: "POST", path: "/api/users", json: { name: "site-render", role: "reader" } },
+      { method: "POST", path: "/api/users", json: { name: "site-render", roles: { "*": "reader" } } },
       { method: "POST", path: "/api/users/site-render/keys", json: { label: "femtocms.php" } },
     ]);
     expect(r.key).toEqual({ id: "k_123", user: "site-render", label: "femtocms.php" });
@@ -75,16 +75,37 @@ describe("femtocms php --out", () => {
     expect(phpText(r)).toMatch(/outside the web root.*one level up.*femtocms\.php finds it there/s);
   });
 
-  it("reuses an active reader site-render; restores a removed one; refuses one with another role", async () => {
-    const reuse = server({ users: [{ name: "site-render", role: "reader", removedAt: null }] });
+  it("reuses an active reader site-render; restores a removed one; refuses one with other roles", async () => {
+    const reuse = server({ users: [{ name: "site-render", roles: { "*": "reader" }, removedAt: null }] });
     await run(reuse);
     expect(reuse.calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/collections", "GET /api/users", "POST /api/users/site-render/keys"]);
     rmSync(join(dir, "femtocms-config.php"));
-    const restore = server({ users: [{ name: "site-render", role: "reader", removedAt: "2026-12-01T00:00:00.000Z" }] });
+    const restore = server({ users: [{ name: "site-render", roles: { news: "editor" }, removedAt: "2026-12-01T00:00:00.000Z" }] });
     await run(restore);
-    expect(restore.calls.map((c) => `${c.method} ${c.path}`)).toContain("POST /api/users");
+    // Restoring sends the reader table, which replaces the stored one.
+    expect(restore.calls.find((c) => c.method === "POST" && c.path === "/api/users")!.json).toEqual({ name: "site-render", roles: { "*": "reader" } });
     rmSync(join(dir, "femtocms-config.php"));
-    await expect(run(server({ users: [{ name: "site-render", role: "editor", removedAt: null }] }))).rejects.toThrow(/site-render.*editor/);
+    for (const roles of [{ "*": "editor" }, { "*": "reader", news: "editor" }, { news: "reader" }] as Record<string, string>[]) {
+      await expect(run(server({ users: [{ name: "site-render", roles, removedAt: null }] }))).rejects.toThrow(
+        `The user "site-render" exists with the roles ${Object.entries(roles).map(([k, v]) => (k === "*" ? v : `${k}=${v}`)).join(",")}. femtocms.php needs a reader key: ` +
+          "change it with femtocms users update site-render --roles reader, then run this again",
+      );
+    }
+    expect(existsSync(join(dir, "femtocms-config.php"))).toBe(false);
+  });
+
+  it("a Worker older than 0.36.0 (users without roles) is told to upgrade before any user or key is made", async () => {
+    const users = [
+      { name: "owner", role: "admin", collections: null, removedAt: null },
+      { name: "site-render", role: "reader", collections: null, removedAt: null },
+    ] as unknown as { name: string; roles: Record<string, string>; removedAt: string | null }[];
+    for (const list of [users, users.slice(0, 1)]) {
+      const old = server({ users: list });
+      await expect(run(old)).rejects.toThrow(
+        "This site's Worker is older than 0.36.0 and answers without role tables. Run femtocms upgrade, then run this again",
+      );
+      expect(old.calls.filter((c) => c.method === "POST")).toEqual([]);
+    }
     expect(existsSync(join(dir, "femtocms-config.php"))).toBe(false);
   });
 

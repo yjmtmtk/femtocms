@@ -426,7 +426,8 @@ describe("authorize POST: a pasted invitation", () => {
     ] as const) {
       // Readers and submitters cannot be invited, but a role can change after the invitation was made.
       const inv = await invitation("editor", `w_${role}`);
-      await env.DB.prepare("UPDATE users SET role = ? WHERE id = ?").bind(role, `u_w_${role}`).run();
+      const roles = role === "submitter" ? { inquiries: "submitter" } : { "*": role };
+      await env.DB.prepare("UPDATE users SET roles = ? WHERE id = ?").bind(JSON.stringify(roles), `u_w_${role}`).run();
       const res = await authorizePost(request(challenge), { key: inv.invitation, action: "connect" });
       expect(res.status).toBe(400);
       const html = await res.text();

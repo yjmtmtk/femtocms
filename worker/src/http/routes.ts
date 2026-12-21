@@ -1,8 +1,7 @@
 import { Hono, type Context } from "hono";
 import {
-  assertStaff, requireChildKeyMaker, requireKeyManager, requireManager, requireOwnKeyCaller, requireUnrestrictedKey,
+  assertStaff, assertStaffIn, requireChildKeyMaker, requireKeyManager, requireOwnKeyCaller, requirePeopleCaller, requireUnrestrictedKey,
 } from "../core/access";
-import { assertInScope } from "../core/scope";
 import { activityParams, listActivity } from "../core/activity";
 import {
   createCollection, getCollection, listCollections, updateCollection,
@@ -41,6 +40,7 @@ import { emptyTrash, listTrash, resetSite, restoreFromTrash, trashCollection, tr
 import type { Status } from "../core/types";
 import { capsOf, planOf } from "../core/plan";
 import { addUser, getMe, listUsers, removeUser, updateUser } from "../core/users";
+import { ROLES_MOVED_HINT } from "../core/roles";
 import { consumeWrites } from "../core/limits";
 import { TICKET_RE } from "../core/key-format";
 import { callerCtx, ctxOf, waitUntilOf, type AuthEnv } from "./auth";
@@ -371,27 +371,36 @@ api.get("/me", async (c) => {
   return c.json({ user: getMe(ctx), plan: planOf(ctx.env), caps: { list, batch } });
 });
 
+/**
+ * A user body takes name, roles and canInvite (PATCH also invitedBy); role and collections (before 0.36.0) are refused with the
+ * hint naming the table.
+ */
+const assertUserBody = (body: Record<string, unknown>, accepted: readonly string[]) =>
+  assertKnownKeys(body, accepted, "role" in body || "collections" in body ? ROLES_MOVED_HINT : undefined);
+
 api.get("/users", async (c) => c.json({ items: await listUsers(await ctxOf(c)) }));
-// The role check comes before the body, as on the keys route below: a caller who may not always gets 403.
+// The role check comes before the body, as on the keys route below: a caller who may not always gets 403. A delegate passes it
+// (the core narrows them to their invitees).
 api.post("/users", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   const body = await jsonObject(c);
-  assertKnownKeys(body, ["name", "role", "collections"]);
-  const result = await addUser(ctx, { name: body.name, role: body.role, collections: body.collections });
+  assertUserBody(body, ["name", "roles", "canInvite"]);
+  const result = await addUser(ctx, { name: body.name, roles: body.roles, canInvite: body.canInvite });
   return c.json(result, result.restored ? 200 : 201);
 });
 api.patch("/users/:user", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   const body = await jsonObject(c);
-  assertKnownKeys(body, ["name", "role", "collections"]);
-  return c.json({ user: await updateUser(ctx, c.req.param("user"), { name: body.name, role: body.role, collections: body.collections }) });
+  assertUserBody(body, ["name", "roles", "canInvite", "invitedBy"]);
+  const { name, roles, canInvite, invitedBy } = body;
+  return c.json(await updateUser(ctx, c.req.param("user"), { name, roles, canInvite, invitedBy }));
 });
 api.delete("/users/:user", async (c) => c.json({ user: await removeUser(await ctxOf(c), c.req.param("user")) }));
 api.post("/users/:user/keys", async (c) => {
   const ctx = await ctxOf(c);
-  requireManager(ctx); // before the body, as on PATCH: a caller who may not always gets 403
+  requirePeopleCaller(ctx); // before the body, as on PATCH: a caller who may not always gets 403
   const body = await optionalJson(c);
   assertKnownKeys(body, ["replace", "label", "expiresAt", "limits", "where", "invitation"]);
   assertOptionalBoolean(body.replace, "replace");
@@ -655,9 +664,8 @@ api.post("/:c/:id/revisions/:rid/restore", async (c) => {
 
 api.post("/:c/:id/preview", async (c) => {
   const ctx = await ctxOf(c);
-  // Before the body, in the core's order (createPreviewUrl): the scope, then the role.
-  assertInScope(ctx, c.req.param("c"));
-  assertStaff(ctx);
+  // Before the body, in the core's order (createPreviewUrl): a role in the collection, then a staff one.
+  assertStaffIn(ctx, c.req.param("c"));
   const body = await optionalJson(c);
   assertKnownKeys(body, ["ttlSeconds"]);
   return c.json(await createPreviewUrl(ctx, c.req.param("c"), c.req.param("id"), { ttlSeconds: body.ttlSeconds }));

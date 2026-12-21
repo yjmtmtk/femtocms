@@ -340,12 +340,12 @@ describe("a scoped user's media rights are a contributor's", () => {
     const othersInUse = await upload(hanako());
     await createEntry(admin(), "products", { data: { photo: othersInUse } });
     await expect(trashMediaMany(scopedEditor(), [othersInUse], { force: true })).rejects.toMatchObject({
-      code: "forbidden", message: "An editor limited to some collections cannot move media that entries use (force)",
-      hint: "Leave them, or ask an editor, manager or admin without a scope to do this.",
+      code: "forbidden", message: "An editor in some collections cannot move media that entries use (force)",
+      hint: 'Leave them, or ask a user with "*": editor, a manager or an admin to do this.',
     });
     const hanakos = await upload(hanako());
     await expect(trashMediaMany(scopedEditor(), [hanakos])).rejects.toMatchObject({
-      code: "forbidden", message: `An editor limited to some collections can move only media it uploaded (not ${hanakos}); nothing was moved`,
+      code: "forbidden", message: `An editor in some collections can move only media it uploaded (not ${hanakos}); nothing was moved`,
     });
     const prune = await pruneMedia(scopedEditor(), {}).catch((e: unknown) => e);
     expect(prune).toMatchObject({ code: "forbidden" });
@@ -389,6 +389,32 @@ describe("a scoped user's media rights are a contributor's", () => {
     });
   });
 
+  it("a reader-only collection is counted, not named: its drafts, revisions and trashed entries are not the caller's to see", async () => {
+    // A reader in payroll (through "*") reads its published entries only, so a use there is folded like one it cannot read.
+    const t = () => userCtx({ "*": "reader", news: "contributor" }, "u_rt", "rt");
+    await createCollection(admin(), { name: "payroll", fields: [{ name: "title", type: "text" }, { name: "photo", type: "image" }] });
+    const [inDraft, inNews] = [await upload(t()), await upload(t())];
+    await createEntry(admin(), "payroll", { data: { photo: inDraft }, slug: "secret-p" });
+    await createEntry(admin(), "news", { data: { photo: inNews }, slug: "n4" });
+    const err = await trashMediaMany(t(), [inDraft, inNews]).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      code: "forbidden",
+      issues: [
+        { path: "ids[0]", message: "used by an entry in another collection", received: inDraft },
+        { path: "ids[1]", message: "used by news/n4", received: inNews },
+      ],
+    });
+    expect(noText(err)).not.toMatch(/payroll|secret/);
+    const gone = await deleteMediaForGood(t(), [inDraft]).catch((e: unknown) => e);
+    expect(noText(gone)).not.toMatch(/payroll|secret/);
+    await trashMediaMany(taro(), [inDraft], { force: true });
+    const restore = await restoreFromTrash(t(), inDraft).catch((e: unknown) => e);
+    expect(restore).toMatchObject({
+      code: "forbidden",
+      message: `A contributor can restore only media no entry uses (${inDraft} is used by an entry in another collection)`,
+    });
+  });
+
   it("restore by a scoped editor names an in-scope user and folds an out-of-scope one", async () => {
     const [outside, inside] = [await upload(scopedEditor()), await upload(scopedEditor())];
     await createEntry(taro(), "products", { data: { photo: outside }, status: "published", slug: "secret-d" });
@@ -397,11 +423,11 @@ describe("a scoped user's media rights are a contributor's", () => {
     const err = await restoreFromTrash(scopedEditor(), outside).catch((e: unknown) => e);
     expect(err).toMatchObject({
       code: "forbidden",
-      message: `An editor limited to some collections can restore only media no entry uses (${outside} is used by an entry in another collection)`,
+      message: `An editor in some collections can restore only media no entry uses (${outside} is used by an entry in another collection)`,
     });
     expect(noText(err)).not.toMatch(/products|secret/);
     await expect(restoreFromTrash(scopedEditor(), inside)).rejects.toMatchObject({
-      message: `An editor limited to some collections can restore only media no entry uses (${inside} is used by news/n3)`,
+      message: `An editor in some collections can restore only media no entry uses (${inside} is used by news/n3)`,
     });
   });
 

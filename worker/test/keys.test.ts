@@ -57,7 +57,7 @@ describe("key-format", () => {
 
 describe("createKey / listKeys / revokeKey", () => {
   it("createKey returns a fcms_ key once and stores only hash and prefix", async () => {
-    const { user } = await addUser(admin(), { name: "hana", role: "contributor" });
+    const { user } = await addUser(admin(), { name: "hana", roles: { "*": "contributor" } });
     const { key, info } = await createKey(admin(), "Hana");
     expect(key).toMatch(KEY_RE);
     expect(info).toEqual({
@@ -74,7 +74,7 @@ describe("createKey / listKeys / revokeKey", () => {
   });
 
   it("createKey stores a trimmed label and listKeys returns it; an empty label is stored as null", async () => {
-    await addUser(admin(), { name: "hana", role: "editor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "editor" } });
     const a = await createKey(admin(), "hana", { label: "  claude-code  " });
     expect(a.info.label).toBe("claude-code");
     expect((await dbKey(a.info.id))!.label).toBe("claude-code");
@@ -88,7 +88,7 @@ describe("createKey / listKeys / revokeKey", () => {
   });
 
   it("a label over 64 characters, with a control character or not a string is validation_failed and creates no key", async () => {
-    await addUser(admin(), { name: "hana", role: "editor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "editor" } });
     for (const label of ["x".repeat(65), "a\nb", "tab\there", "nul\u0000", 5]) {
       await expect(createKey(admin(), "hana", { label: label as never })).rejects.toMatchObject({
         code: "validation_failed", issues: [expect.objectContaining({ path: "label" })],
@@ -98,14 +98,14 @@ describe("createKey / listKeys / revokeKey", () => {
   });
 
   it("a null label means no label, as on import", async () => {
-    await addUser(admin(), { name: "hana", role: "editor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "editor" } });
     const { info } = await createKey(admin(), "hana", { label: null });
     expect(info.label).toBeNull();
     expect((await dbKey(info.id))!.label).toBeNull();
   });
 
   it("a label never takes part in authentication", async () => {
-    await addUser(admin(), { name: "hana", role: "editor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "editor" } });
     const { key } = await createKey(admin(), "hana", { label: "cursor" });
     await expect(resolveCaller(env, `Bearer ${key}`)).resolves.toMatchObject({ role: "editor", user: { name: "hana" } });
   });
@@ -113,20 +113,20 @@ describe("createKey / listKeys / revokeKey", () => {
   it("createKey for an unknown or removed user is not_found and creates no user", async () => {
     const err = await createKey(admin(), "ghost").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(FemtoError);
-    expect(err).toMatchObject({ code: "not_found", hint: "Run users add ghost --role ... first." });
+    expect(err).toMatchObject({ code: "not_found", hint: "Run users add ghost --roles ... first." });
 
-    await addUser(admin(), { name: "hana", role: "contributor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "contributor" } });
     await removeUser(admin(), "hana");
-    await expect(createKey(admin(), "hana")).rejects.toMatchObject({ code: "not_found", hint: "Run users add hana --role ... first." });
+    await expect(createKey(admin(), "hana")).rejects.toMatchObject({ code: "not_found", hint: "Run users add hana --roles ... first." });
 
     // An id-shaped ref is never echoed as a name; a removed user found by id is named; other names are quoted as needed.
-    const { user: removed } = await addUser(admin(), { name: "Taro Ito", role: "editor" });
+    const { user: removed } = await addUser(admin(), { name: "Taro Ito", roles: { "*": "editor" } });
     await removeUser(admin(), removed.id);
     for (const [ref, hint] of [
-      ["u_abcdefghijkl", "Run users add <name> --role <role> first."],
-      ["u_owner", "Run users add <name> --role <role> first."],
-      [removed.id, 'Run users add "Taro Ito" --role ... first.'],
-      ["Jiro Sato", 'Run users add "Jiro Sato" --role ... first.'],
+      ["u_abcdefghijkl", "Run users add <name> --roles <table> first."],
+      ["u_owner", "Run users add <name> --roles <table> first."],
+      [removed.id, 'Run users add "Taro Ito" --roles ... first.'],
+      ["Jiro Sato", 'Run users add "Jiro Sato" --roles ... first.'],
     ]) {
       await expect(createKey(admin(), ref)).rejects.toMatchObject({ code: "not_found", hint });
     }
@@ -136,7 +136,7 @@ describe("createKey / listKeys / revokeKey", () => {
   });
 
   it("replace revokes the others in the same batch; replace on the owner leaves exactly the new key active", async () => {
-    const { user } = await addUser(admin(), { name: "hana", role: "editor" });
+    const { user } = await addUser(admin(), { name: "hana", roles: { "*": "editor" } });
     const a = await createKey(admin(), "hana");
     const b = await createKey(admin(), "hana");
     let batches = 0;
@@ -180,7 +180,7 @@ describe("createKey / listKeys / revokeKey", () => {
     await expect(revokeKey(admin(), last!)).rejects.toMatchObject({ code: "conflict", hint: 'To rotate it, run keys create "Big Boss" --replace.' });
 
     // Other users' keys, other admins' included, can all be revoked.
-    await addUser(admin(), { name: "boss", role: "admin" });
+    await addUser(admin(), { name: "boss", roles: { "*": "admin" } });
     const boss = await createKey(admin(), "boss");
     expect((await revokeKey(admin(), boss.info.id)).revokedAt).not.toBeNull();
   });
@@ -188,7 +188,7 @@ describe("createKey / listKeys / revokeKey", () => {
   it("only the owner creates or revokes the owner's keys; another admin gets forbidden with a hint and nothing changes", async () => {
     await withOwner();
     const ownKey = await createKey(admin(), "owner");
-    await addUser(admin(), { name: "boss", role: "admin" });
+    await addUser(admin(), { name: "boss", roles: { "*": "admin" } });
     const boss = userCtx("admin", "u_boss", "boss");
     for (const ref of ["owner", "u_owner", "OWNER"]) {
       for (const opts of [undefined, { replace: true }]) {
@@ -210,7 +210,7 @@ describe("createKey / listKeys / revokeKey", () => {
   });
 
   it("revoke is idempotent, and an unknown id is not_found", async () => {
-    await addUser(admin(), { name: "site", role: "reader" });
+    await addUser(admin(), { name: "site", roles: { "*": "reader" } });
     const { info } = await createKey(admin(), "site");
     const first = await revokeKey(admin(), info.id);
     expect(first.revokedAt).not.toBeNull();
@@ -220,7 +220,7 @@ describe("createKey / listKeys / revokeKey", () => {
 
   it("listKeys is newest first, includes revoked keys, and filters by user (id or name in any case)", async () => {
     await withOwner();
-    const { user: hana } = await addUser(admin(), { name: "hana", role: "contributor" });
+    const { user: hana } = await addUser(admin(), { name: "hana", roles: { "*": "contributor" } });
     const o = await createKey(admin(), "owner");
     const h1 = await createKey(admin(), "hana");
     const h2 = await createKey(admin(), "hana");
@@ -238,7 +238,7 @@ describe("createKey / listKeys / revokeKey", () => {
     for (const ctx of [userCtx("editor", "u_e", "e"), userCtx("contributor", "u_c", "c"), userCtx("reader", "u_r", "r"), pub()]) {
       const expected = ctx.role === "public"
         ? { code: "unauthorized" }
-        : { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this." };
+        : { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this, or to give you the invite permission." };
       await expect(createKey(ctx, "owner")).rejects.toMatchObject(expected);
       // Listing and revoking are also their own (0.33.0): without a key of their own these callers are not authenticated.
       await expect(listKeys(ctx)).rejects.toMatchObject({ code: "unauthorized" });
@@ -312,7 +312,7 @@ describe("keys for managers", () => {
     const h = holdWrite(mgr(), /^\s*INSERT INTO keys\b/i);
     const call = createKey(h.ctx, "ed", { replace: true });
     await h.reached;
-    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"admin"}' WHERE id = 'u_ed'`).run();
     h.release();
     await expect(call).rejects.toMatchObject(ADMIN_TARGET);
     expect(await activeKeys("u_ed")).toEqual([old.info.id]);
@@ -325,7 +325,7 @@ describe("keys for managers", () => {
     const h = holdWrite(mgr(), /^\s*UPDATE keys\b/i);
     const call = revokeKey(h.ctx, k.info.id);
     await h.reached;
-    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"admin"}' WHERE id = 'u_ed'`).run();
     h.release();
     await expect(call).rejects.toMatchObject(ADMIN_TARGET);
     expect(await activeKeys("u_ed")).toEqual([k.info.id, child.info.id]);
@@ -398,8 +398,8 @@ describe("child keys", () => {
 
   it("issueChildKey returns null when the parent is revoked or its user removed (and creates nothing)", async () => {
     await withOwner();
-    await addUser(admin(), { name: "ann", role: "editor" });
-    await addUser(admin(), { name: "bob", role: "editor" });
+    await addUser(admin(), { name: "ann", roles: { "*": "editor" } });
+    await addUser(admin(), { name: "bob", roles: { "*": "editor" } });
     const annKey = await createKey(admin(), "ann");
     const bobKey = await createKey(admin(), "bob");
     const count = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>())!.n;
@@ -467,7 +467,7 @@ describe("resolveCaller", () => {
     expect(await resolveCaller(env, `Bearer fcms_${"a".repeat(32)}`)).toEqual({ role: "admin", user: { id: "u_owner", name: "owner" } });
     expect(await resolveCaller(env, null)).toEqual({ role: "public", user: null });
 
-    const { user } = await addUser(admin(), { name: "hana", role: "contributor" });
+    const { user } = await addUser(admin(), { name: "hana", roles: { "*": "contributor" } });
     const live = await createKey(admin(), "hana");
     const revoked = await createKey(admin(), "hana");
     await revokeKey(admin(), revoked.info.id);
@@ -498,15 +498,15 @@ describe("resolveCaller", () => {
   });
 
   it("a role change applies to every key of the user at once", async () => {
-    await addUser(admin(), { name: "hana", role: "contributor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "contributor" } });
     const a = await createKey(admin(), "hana");
     const b = await createKey(admin(), "hana");
-    await env.DB.prepare("UPDATE users SET role = 'editor' WHERE name = 'hana'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"editor"}' WHERE name = 'hana'`).run();
     for (const k of [a, b]) expect((await resolveCaller(env, `Bearer ${k.key}`)).role).toBe("editor");
   });
 
   it("with waitUntil, last_used_at is updated (not awaited) at most once a minute; without it, never", async () => {
-    await addUser(admin(), { name: "site", role: "reader" });
+    await addUser(admin(), { name: "site", roles: { "*": "reader" } });
     const { key, info } = await createKey(admin(), "site");
     await resolveCaller(env, `Bearer ${key}`);
     expect((await dbKey(info.id))!.last_used_at).toBeNull();
@@ -539,7 +539,7 @@ describe("authMiddleware", () => {
     expect(await res.json()).toEqual({ role: "public", user: null, origin: "https://cms.test", site: env.SITE_NAME });
   });
   it("a valid key gives ctx.user with the user's role; an invalid key gives 401", async () => {
-    const { user } = await addUser(admin(), { name: "hana", role: "editor" });
+    const { user } = await addUser(admin(), { name: "hana", roles: { "*": "editor" } });
     const { key } = await createKey(admin(), "hana");
     const app = build();
     const res = await app.request("https://cms.test/who", { headers: { Authorization: `Bearer ${key}` } }, env);
@@ -547,7 +547,7 @@ describe("authMiddleware", () => {
     expect((await app.request("https://cms.test/who", { headers: { Authorization: "Bearer nope" } }, env)).status).toBe(401);
   });
   it("with executionCtx, last_used_at is updated through waitUntil", async () => {
-    await addUser(admin(), { name: "site", role: "reader" });
+    await addUser(admin(), { name: "site", roles: { "*": "reader" } });
     const { key, info } = await createKey(admin(), "site");
     const pending: Promise<unknown>[] = [];
     const exec = { waitUntil: (p: Promise<unknown>) => void pending.push(p), passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
@@ -567,10 +567,11 @@ describe("authMiddleware", () => {
   it("contexts carry no user for public callers and internal contexts", () => {
     expect(createCtx(env, ORIGIN, "admin").user).toBeNull();
     expect(createCtx(env, ORIGIN, "public", { id: "u_x", name: "x" }).user).toBeNull();
-    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", collections: null });
-    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", collections: ["news"] });
+    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", roles: { "*": "reader" }, canInvite: false });
+    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", roles: { news: "editor" }, canInvite: false });
+    expect(userCtx({ "*": "reader", news: "editor" }, "u_x", "x").user).toMatchObject({ role: "editor", roles: { "*": "reader", news: "editor" } });
   });
-  it("a key's caller carries the user's scope, and the key's root id and limits", async () => {
+  it("a key's caller carries the user's role table, and the key's root id and limits", async () => {
     await withOwner();
     await seedUser("u_ann", "ann", "editor", { collections: ["news", "docs"] });
     const parent = await createKey(admin(), "ann");
@@ -582,7 +583,7 @@ describe("authMiddleware", () => {
       return callerFromKeyRow(row, new Date(NOW));
     };
     expect(await callerOf(parent.key)).toEqual({
-      role: "editor", user: { id: "u_ann", name: "ann", collections: ["news", "docs"] }, keyId: parent.info.id, rootKeyId: parent.info.id,
+      role: "editor", user: { id: "u_ann", name: "ann", roles: { news: "editor", docs: "editor" }, canInvite: false }, keyId: parent.info.id, rootKeyId: parent.info.id,
       limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, ownWhere: null, refusedAt: null,
     });
     expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }], where: null, ownWhere: null });
@@ -591,7 +592,7 @@ describe("authMiddleware", () => {
     await env.DB.prepare("UPDATE keys SET where_rule = ? WHERE id = ?").bind('{"ip":["203.0.113.0/24"]}', child.info.id).run();
     expect(await callerOf(parent.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: null });
     expect(await callerOf(child.key)).toMatchObject({ where: { host: ["a.test"] }, ownWhere: { ip: ["203.0.113.0/24"] } });
-    expect(await callerOf(plain.key)).toMatchObject({ user: { collections: null }, limits: null });
+    expect(await callerOf(plain.key)).toMatchObject({ role: "admin", user: { roles: { "*": "admin" } }, limits: null });
     expect(callerFromKeyRow(undefined, new Date(NOW))).toBeNull();
   });
 });
@@ -638,7 +639,7 @@ describe("checkedExpiry and parseDuration", () => {
 describe("createKey with an expiry and limits", () => {
   const FUTURE = "2999-01-01T00:00:00.000Z";
   it("stores the expiry as ISO and the limits as JSON, and returns them formatted", async () => {
-    await addUser(admin(), { name: "hana", role: "contributor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "contributor" } });
     const { info } = await createKey(admin(), "hana", { expiresAt: "2999-01-01", limits: ["5/minute", "100/day"] });
     expect(info).toMatchObject({
       expiresAt: "2999-01-02T00:00:00.000Z", expired: false, limits: ["5/minute", "100/day"],
@@ -649,7 +650,7 @@ describe("createKey with an expiry and limits", () => {
     expect(await dbKey(plain.info.id)).toMatchObject({ expires_at: null, limits: null });
   });
   it("refuses a bad expiry or bad limits before writing anything", async () => {
-    await addUser(admin(), { name: "hana", role: "contributor" });
+    await addUser(admin(), { name: "hana", roles: { "*": "contributor" } });
     await expect(createKey(admin(), "hana", { expiresAt: "2020-01-01" })).rejects.toMatchObject({ code: "validation_failed" });
     await expect(createKey(admin(), "hana", { expiresAt: "soon" })).rejects.toMatchObject({ code: "validation_failed" });
     await expect(createKey(admin(), "hana", { limits: ["5/week"] })).rejects.toMatchObject({ code: "validation_failed" });
@@ -698,7 +699,7 @@ describe("createKey with an expiry and limits", () => {
   });
   it("other users' keys may have an expiry and limits freely, with replace too", async () => {
     await withOwner();
-    await addUser(admin(), { name: "boss", role: "admin" }); // user ids are generated: look the keys up by name
+    await addUser(admin(), { name: "boss", roles: { "*": "admin" } }); // user ids are generated: look the keys up by name
     const old = await createKey(admin(), "boss");
     const next = await createKey(admin(), "boss", { expiresAt: FUTURE, limits: ["9/day"], replace: true });
     const rows = await env.DB.prepare("SELECT id FROM keys WHERE user_id = (SELECT id FROM users WHERE name = 'boss') AND revoked_at IS NULL").all<{ id: string }>();
@@ -720,8 +721,8 @@ describe("a key with write limits or an expiry cannot create keys", () => {
   for (const [name, key] of [["limits", limitedKey], ["an expiry", expiringKey]] as const) {
     it(`a manager key with ${name} cannot createKey (self with replace, or another user) or inviteUser; nothing is written`, async () => {
       await withOwner();
-      const mgr = (await addUser(admin(), { name: "mgr", role: "manager" })).user;
-      await addUser(admin(), { name: "ed", role: "editor" });
+      const mgr = (await addUser(admin(), { name: "mgr", roles: { "*": "manager" } })).user;
+      await addUser(admin(), { name: "ed", roles: { "*": "editor" } });
       const before = await env.DB.prepare("SELECT COUNT(*) AS n FROM keys").first<{ n: number }>();
       const ctx = asManager(key, mgr.id);
       await expect(createKey(ctx, "mgr", { replace: true })).rejects.toMatchObject(refusal);
@@ -736,8 +737,8 @@ describe("a key with write limits or an expiry cannot create keys", () => {
   }
   it("an admin key with limits is refused too; a key without limits or expiry still creates keys", async () => {
     await withOwner();
-    const boss = (await addUser(admin(), { name: "boss", role: "admin" })).user;
-    await addUser(admin(), { name: "ed", role: "editor" });
+    const boss = (await addUser(admin(), { name: "boss", roles: { "*": "admin" } })).user;
+    await addUser(admin(), { name: "ed", roles: { "*": "editor" } });
     const limitedAdmin = createCtx(env, ORIGIN, "admin", { id: boss.id, name: "boss" }, limitedKey);
     await expect(createKey(limitedAdmin, "ed")).rejects.toMatchObject(refusal);
     const plain = asManager(testKey("k_plain", "plain"), "u_mgr");

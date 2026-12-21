@@ -230,9 +230,9 @@ describe("femtocms guide with no topic", () => {
 });
 
 describe("femtocms guide form", () => {
-  it("names the submitter role, its scope and its write limits", () => {
+  it("names the submitter role, its collection and its write limits", () => {
     const text = guideText("form", LOCAL);
-    expect(text).toContain("femtocms users add contact-form --role submitter --collections inquiries");
+    expect(text).toContain("femtocms users add contact-form --roles inquiries=submitter");
     expect(text).toContain('femtocms keys create contact-form --label "contact form" --limit 5/minute --limit 100/day');
     expect(text).toMatch(/submitter creates drafts in its collections and reads nothing a visitor cannot/);
     expect(text).toMatch(/spammer can .*never use .*site's quota/s);
@@ -314,9 +314,9 @@ describe("femtocms guide form", () => {
     expect(text).toContain(".items?.[0]?.seats"); // an error answer does not throw
     expect(text).toMatch(/Turnstile/);
     expect(text).toContain(`femtocms entries create reservations --data '{"event":"<event id>","seats":30}' --publish`);
-    expect(text).toMatch(/--role submitter --collections reservations/);
+    expect(text).toContain("--roles reservations=submitter");
     expect(text).toMatch(/--limit 60\/minute --limit 2000\/day/);
-    expect(text).toMatch(/--role reader --collections reservations/);
+    expect(text).toContain("--roles reservations=reader");
     expect(text).toMatch(/never in a page/);
     expect(text).toContain("entries publish reservations"); // confirm
     expect(text).toContain("entries delete reservations"); // cancel
@@ -333,7 +333,7 @@ describe("femtocms guide form", () => {
     expect(text).toContain('"maxSize":10000000');
     expect(text).toContain('"accept":["application/pdf"]');
     expect(text).toContain("femtocms collections create --file applications.json");
-    expect(text).toContain("femtocms users add apply-form --role submitter --collections applications");
+    expect(text).toContain("femtocms users add apply-form --roles applications=submitter");
     expect(text).toContain('femtocms keys create apply-form --label "application form" --limit 5/minute --limit 100/day');
     expect(text).toContain("for=applications.cv");
     expect(text).not.toContain("private=1");
@@ -439,10 +439,11 @@ describe("femtocms guide form", () => {
     vi.spyOn(process.stdout, "write").mockImplementation((chunk) => (out.push(String(chunk)), true));
     vi.spyOn(process, "cwd").mockReturnValue(dir);
     await buildProgram().parseAsync(["node", "femtocms", "guide", "form"]);
-    expect(out.join("")).toContain("--role submitter");
+    expect(out.join("")).toContain("--roles inquiries=submitter");
+    expect(out.join("")).not.toContain("--role ");
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "guide", "form", "--reservations"]);
-    expect(out.join("")).toContain("--role reader --collections reservations");
+    expect(out.join("")).toContain("--roles reservations=reader");
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "guide", "form", "--attachments"]);
     expect(out.join("")).toContain("for=applications.cv");

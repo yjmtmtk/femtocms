@@ -1,4 +1,4 @@
-import { assertCanTrash, assertStaff, canChangeMediaOf, limitedMediaWho, requireAdmin, requireManager } from "./access";
+import { assertCanTrash, assertStaff, assertStaffIn, canChangeMediaOf, limitedMediaWho, requireAdmin, requireManager } from "./access";
 import { ENTRY_TITLE_SQL, logSelect, mediaLabelSql } from "./activity";
 import { balanceAssertion, balanceRefusal, guardRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
@@ -10,7 +10,8 @@ import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
 import { entryTitle } from "./revisions";
-import { assertInScope, inScope, scopeOf } from "./scope";
+import { assertRoleIn, collectionsAtLeast, collectionsSql, roleIn } from "./role-table";
+import { isStaff } from "./roles";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
 import { bumpPublicSeq } from "./webhook";
@@ -51,8 +52,7 @@ const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "Call list_trash to see what is in the trash." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
-  assertInScope(ctx, collection);
-  assertStaff(ctx);
+  assertStaffIn(ctx, collection);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
     .prepare("SELECT id, status, created_by, data FROM entries WHERE collection_id = ? AND deleted_at IS NULL AND (id = ? OR slug = ?)")
@@ -129,26 +129,29 @@ async function trashedMedia(ctx: Ctx): Promise<TrashItem[]> {
   return results.map((r) => ({ type: "media", id: r.id, title: r.filename, deletedAt: r.deleted_at }));
 }
 
-async function trashedCollections(ctx: Ctx): Promise<TrashItem[]> {
+/** The trashed collections, but those named in `except`. */
+async function trashedCollections(ctx: Ctx, except: string[]): Promise<TrashItem[]> {
   const { results } = await ctx.db
-    .prepare("SELECT id, name, deleted_at FROM collections WHERE deleted_at IS NOT NULL")
-    .all<{ id: string; name: string; deleted_at: string }>();
+    .prepare(`SELECT id, name, deleted_at FROM collections WHERE deleted_at IS NOT NULL${except.length ? " AND name NOT IN (SELECT value FROM json_each(?))" : ""}`)
+    .bind(...(except.length ? [JSON.stringify(except)] : [])).all<{ id: string; name: string; deleted_at: string }>();
   return results.map((r) => ({ type: "collection", id: r.id, title: r.name, deletedAt: r.deleted_at }));
 }
 
 /**
- * Newest first. Entries trashed together with their collection are part of that collection's item, not listed. A scoped
- * caller sees its scope's entries and the media, never collections.
+ * Newest first. Entries trashed together with their collection are part of that collection's item, not listed. The caller
+ * sees the entries of collections where it is a contributor or above, the media it may open, and collections only through
+ * `"*"` of contributor or above (minus the collections named below it).
  */
 export async function listTrash(ctx: Ctx): Promise<TrashItem[]> {
   assertStaff(ctx);
-  const scope = scopeOf(ctx);
+  const inSet = collectionsSql(ctx, "contributor", "c.name");
+  const set = collectionsAtLeast(ctx, "contributor");
   const [entries, media, collections] = await Promise.all([
-    scope
-      ? trashedEntries(ctx, "AND e.trashed_with IS NULL AND c.name IN (SELECT value FROM json_each(?))", JSON.stringify(scope))
-      : trashedEntries(ctx, "AND e.trashed_with IS NULL"),
+    inSet.sql === "1"
+      ? trashedEntries(ctx, "AND e.trashed_with IS NULL")
+      : trashedEntries(ctx, `AND e.trashed_with IS NULL AND ${inSet.sql}`, ...inSet.binds),
     trashedMedia(ctx),
-    scope ? [] : trashedCollections(ctx),
+    set.all ? trashedCollections(ctx, set.except) : [],
   ]);
   return [...entries.map(entryItem), ...media, ...collections]
     .sort((a, b) => (a.deletedAt === b.deletedAt ? a.id.localeCompare(b.id) : a.deletedAt < b.deletedAt ? 1 : -1));
@@ -185,7 +188,7 @@ async function findItem(
 
 /**
  * Staff restore entries under the trash rule (judged on the stored status). With an editor's rights on a media item
- * (canChangeMediaOf) any item comes back; without them (a contributor; a scoped editor on public media) only media the
+ * (canChangeMediaOf) any item comes back; without them (a contributor; an editor in some collections on public media) only media the
  * caller uploaded that no entry uses, checked again as it is restored, so it never puts an image back on a page.
  * Collections need an admin.
  */
@@ -194,8 +197,8 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   const kind = kindOf(id);
   if (kind === "collection") requireAdmin(ctx);
   const found = await findItem(ctx, kind, id);
-  // An entry outside the caller's scope is refused whether or not it is in the trash.
-  if (found?.entry) assertInScope(ctx, found.entry.cname);
+  // An entry where the caller has no role is refused whether or not it is in the trash.
+  if (found?.entry) assertRoleIn(ctx, found.entry.cname);
   if (!found?.trashed) throw notInTrash(id);
 
   if (kind === "entry") {
@@ -245,7 +248,8 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
       }
       const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name ${inUseFrom([id])} LIMIT 1`).first<{ id: string; slug: string | null; name: string }>();
       if (use) {
-        const by = inScope(ctx, use.name) ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
+        // Named only where the caller is staff: a reader there does not see drafts or trashed entries.
+        const by = isStaff(roleIn(ctx, use.name)) ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media no entry uses (${id} is used by ${by})`, {
           hint: askEditor(ctx),
         });

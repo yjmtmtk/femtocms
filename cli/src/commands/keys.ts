@@ -4,9 +4,10 @@ import { ApiError, type FemtoClient } from "../client";
 import { noSuchUserHint, parseDuration } from "../../../worker/src/core/key-format";
 import { loadConfig, saveConfig } from "../config";
 import { humanList, print } from "../output";
-import { clientFor, collect, connectionFor, guarded, isJson, messageOption } from "./shared";
+import { clientFor, collect, connectionFor, guarded, isJson, messageOption, rolesOf } from "./shared";
 import { VERSION } from "../../../worker/src/version";
-import { handoverMessage, isWebsiteUrl, type HandoverRole } from "../../../worker/src/core/handover";
+import { handoverMessage, isWebsiteUrl } from "../../../worker/src/core/handover";
+import { topRole, type RoleTable } from "../../../worker/src/core/roles";
 
 /** How much of a new key `login` and `keys rotate` print. */
 export const KEY_SHOWN = 16;
@@ -129,24 +130,29 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
     return made;
   }
 
-  const { items: users } = await client.request<{ items: { id: string; name: string; role: string; removedAt: string | null }[] }>("GET", "/api/users");
+  const { items: users } = await client.request<{ items: { id: string; name: string; roles: RoleTable; removedAt: string | null }[] }>("GET", "/api/users");
   const found = users.find((u) => u.id === user) ?? users.find((u) => fold(u.name) === fold(user));
-  if (!found || found.removedAt) {
-    throw new ApiError(404, "not_found", `User "${user}" not found`, {
-      hint: noSuchUserHint(user, found ? found.name : null),
-    });
+  if (found?.removedAt) {
+    throw new ApiError(404, "not_found", `User "${user}" not found`, { hint: noSuchUserHint(user, found.name) });
   }
-  if (found.role === "reader") {
+  if (!found) {
+    // Not in the caller's list: the server says why (no such user, or, for a delegate, someone they did not invite, such
+    // as a former invitee made independent). It refuses; if the user appeared meanwhile, its ticket is revoked at once.
+    const made = await client.request<{ info: KeyInfo }>("POST", path, { json: body });
+    await keysRevoke(client, made.info.id, {});
+    throw new Error(`User "${user}" was added while this ran, so its invitation was revoked at once. Run this again`);
+  }
+  const top = topRole(rolesOf(found));
+  if (top === "reader") {
     throw new ApiError(400, "bad_request", `${found.name} is a reader, and readers cannot use MCP, so there is no handover message`, {
       hint: "Use this key on a server and read through the HTTP API.",
     });
   }
-  if (found.role === "submitter") {
+  if (top === "submitter") {
     throw new ApiError(400, "bad_request", `${found.name} is a submitter, and submitters cannot use MCP, so there is no handover message`, {
       hint: "Use this key on a server and write through the HTTP API.",
     });
   }
-  const role = found.role as HandoverRole;
 
   if (LOCAL_HOSTS.has(new URL(client.url).hostname)) {
     process.stderr.write("Warning: this site is local, so your teammate cannot reach it. Run this against your deployed site.\n");
@@ -161,7 +167,7 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
     invitation: ticket,
     until: info.invitation!.until!,
     userName: found.name,
-    role,
+    roles: found.roles,
     version: VERSION,
     website: opts.website,
   });

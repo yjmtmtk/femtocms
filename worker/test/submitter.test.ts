@@ -7,7 +7,7 @@ import { ORIGIN } from "./fixtures/users";
 import { OWNER_KEY as K, json, withOwner } from "./fixtures/http";
 
 // A submitter key sits in a public web page: everything it gets back is public. The owner (K) sets the site up; "form" is
-// `users add form --role submitter --collections inquiries`, with a generous limit so the refusals below (each counted,
+// `users add form --roles inquiries=submitter`, with a generous limit so the refusals below (each counted,
 // like any write) never run into rate_limited.
 const NOW = "2026-12-18T00:00:00.000Z";
 const CREATE_HINT = "A submitter key only creates drafts in a list collection.";
@@ -38,7 +38,7 @@ const owner = () => createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owne
 
 /** A submitter user with these collections and a key of it with a generous limit. */
 async function submitterKey(name: string, collections: string[]): Promise<string> {
-  expect((await api("POST", "/api/users", { key: K, body: { name, role: "submitter", collections } })).status).toBe(201);
+  expect((await api("POST", "/api/users", { key: K, body: { name, roles: Object.fromEntries(collections.map((c: string) => [c, "submitter"])) } })).status).toBe(201);
   const res = await api("POST", `/api/users/${name}/keys`, { key: K, body: { limits: ["1000/minute"] } });
   expect(res.status).toBe(201);
   return (await json(res)).key;
@@ -125,11 +125,11 @@ describe("a submitter key", () => {
     }
     expect(await code(await api("POST", "/api/about", { key: about, body: { data: { title: "x" } } }))).toEqual([403, expect.objectContaining(createRefused)]);
     expect(await code(await api("PUT", "/api/about", { key: about, body: { data: { title: "x" } } }))).toEqual([403, expect.objectContaining(STAFF_ERROR)]);
-    // Outside its scope.
+    // Where its table gives no role.
     for (const [path, key] of [["/api/news", form], ["/api/about", form], ["/api/inquiries", about], ["/api/nothing", form]] as const) {
       const [status, error] = await code(await api("POST", path, { key, body: { data: { title: "x" } } }));
       expect(status, path).toBe(403);
-      expect(error.message).toMatch(/^This key works only in /);
+      expect(error.message).toBe(`This key has no role in "${path.slice(5)}"`);
     }
 
     // Every other write, its own draft included.
@@ -146,7 +146,7 @@ describe("a submitter key", () => {
       ["PATCH", "/api/media/m_000000000000", { alt: "x" }],
       ["POST", "/api/collections", { name: "x", fields: [] }], ["PATCH", "/api/collections/inquiries", { label: "x" }],
       ["DELETE", "/api/collections/inquiries"],
-      ["POST", "/api/users", { name: "x", role: "editor" }], ["POST", "/api/users/form/keys", {}], ["DELETE", "/api/users/form"],
+      ["POST", "/api/users", { name: "x", roles: { "*": "editor" } }], ["POST", "/api/users/form/keys", {}], ["DELETE", "/api/users/form"],
       ["PUT", "/api/webhook", { url: "https://hook.example" }], ["POST", "/api/import", { data: {} }], ["POST", "/api/reset"],
     ];
     for (const [method, path, body, raw] of writes) {

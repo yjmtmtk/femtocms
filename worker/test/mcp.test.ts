@@ -3,6 +3,7 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as collectionsModule from "../src/core/collections";
 import { unavailable } from "../src/core/errors";
+import { ROLES_MOVED_HINT } from "../src/core/roles";
 import { fixtures } from "./fixtures/images";
 import { api, ledgerSite, line } from "./fixtures/ledger";
 import { privateCollection, privateSite, key } from "./fixtures/private";
@@ -732,7 +733,7 @@ describe("roles", () => {
     const tool = (n: string) => tools.find((t) => t.name === n)!;
     for (const n of ["invite_user", "update_user", "remove_user", "empty_trash", "delete_media"]) expect(tool(n).annotations?.destructiveHint, n).toBe(true);
     expect(tool("list_users").annotations?.readOnlyHint).toBe(true);
-    for (const word of ["collections", "expiresAt", "limits"]) expect(tool("invite_user").description).toContain(word);
+    for (const word of ["roles", "expiresAt", "limits"]) expect(tool("invite_user").description).toContain(word);
     // The same texts for an admin, on its root key and on a child key: the key decides the reach, not the tool list.
     for (const key of [K, await appKey(K)]) {
       const { tools: adminTools } = await (await connect(key)).listTools();
@@ -740,10 +741,12 @@ describe("roles", () => {
         expect(adminTools.find((t) => t.name === n)!.description, n).toBe(tool(n).description);
       }
     }
-    const roleEnum = (n: string) => (tool(n).inputSchema.properties as Record<string, { enum?: string[] }>).role!.enum;
+    const roleEnum = (n: string) =>
+      (tool(n).inputSchema.properties as Record<string, { additionalProperties?: { enum?: string[] } }>).roles!.additionalProperties!.enum;
     // No tool over MCP gives submitter.
-    expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
-    expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader"]);
+    expect(roleEnum("invite_user")).toEqual(["admin", "manager", "editor", "contributor", "reader", "visitor"]);
+    expect(roleEnum("update_user")).toEqual(["admin", "manager", "editor", "contributor", "reader", "visitor"]);
+    for (const n of ["invite_user", "update_user"]) expect(Object.keys(tool(n).inputSchema.properties!), n).not.toContain("collections");
   });
 
   it("no role below manager sees people tools; no role has the admin key tools (create_key) or a me tool", async () => {
@@ -809,31 +812,175 @@ describe("roles", () => {
     expect(await byHttp(K)).toEqual(full);
   });
 
-  it("invite_user and update_user take a scope, and no tool over MCP gives submitter", async () => {
+  it("invite_user and update_user take roles, and no tool over MCP gives submitter", async () => {
     for (const key of [await managerKey(), K]) {
       const client = await connect(key);
       const name = key === K ? "Ken" : "Hana";
-      const invited = await call(client, "invite_user", { user: name, role: "contributor", collections: ["news", "events"], limits: ["5/minute"], expiresAt: "2999-01-01" });
+      const invited = await call(client, "invite_user", { user: name, roles: { news: "contributor", events: "contributor" }, limits: ["5/minute"], expiresAt: "2999-01-01" });
       expect(invited.isError).toBeUndefined();
-      expect(invited.structuredContent.user).toMatchObject({ name, role: "contributor", collections: ["news", "events"] });
+      expect(invited.structuredContent.user).toMatchObject({ name, roles: { events: "contributor", news: "contributor" }, canInvite: false, invitedBy: null });
       expect(await env.DB.prepare("SELECT limits, expires_at FROM keys WHERE id = ?").bind(invited.structuredContent.keyId).first())
         .toEqual({ limits: '[{"count":5,"per":"minute"}]', expires_at: "2999-01-02T00:00:00.000Z" });
-      expect((await call(client, "update_user", { user: name, collections: ["news"] })).structuredContent.user).toMatchObject({ collections: ["news"] });
-      expect((await call(client, "update_user", { user: name, collections: null })).structuredContent.user).toMatchObject({ collections: null });
-      expect((await call(client, "list_users", {})).structuredContent.items.find((u: Out) => u.name === name)).toMatchObject({ collections: null });
+      // update_user answers updateUser's object as it is: { user }.
+      const updated = (await call(client, "update_user", { user: name, roles: { news: "contributor" } })).structuredContent;
+      expect(updated).toEqual({ user: expect.objectContaining({ roles: { news: "contributor" } }) });
+      expect((await call(client, "update_user", { user: name, roles: { "*": "reader", news: "editor" } })).structuredContent.user).toMatchObject({ roles: { "*": "reader", news: "editor" } });
+      expect((await call(client, "list_users", {})).structuredContent.items.find((u: Out) => u.name === name)).toMatchObject({ roles: { "*": "reader", news: "editor" } });
 
-      const badScope = await call(client, "invite_user", { user: `${name}2`, collections: [] });
-      expect(badScope.isError).toBe(true);
-      expect(errorOf(badScope).code).toBe("validation_failed");
+      const badRoles = await call(client, "invite_user", { user: `${name}2`, roles: {} });
+      expect(badRoles.isError).toBe(true);
+      expect(errorOf(badRoles).code).toBe("validation_failed");
       // The role enum has no submitter; the people tools refuse it whatever else is given.
       for (const [tool, args] of [
-        ["invite_user", { user: `${name}3`, role: "submitter", collections: ["inquiries"] }],
-        ["update_user", { user: name, role: "submitter", collections: ["inquiries"] }],
+        ["invite_user", { user: `${name}3`, roles: { inquiries: "submitter" } }],
+        ["update_user", { user: name, roles: { inquiries: "submitter" } }],
+        ["invite_user", { user: `${name}4`, role: "editor" }],
+        ["update_user", { user: name, collections: ["news"] }],
       ] as const) {
-        expect((await call(client, tool, args)).isError, tool).toBe(true);
+        expect((await call(client, tool, args)).isError, `${tool} ${JSON.stringify(args)}`).toBe(true);
       }
-      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'submitter'").first()).toEqual({ n: 0 });
+      expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE roles LIKE '%submitter%'").first()).toEqual({ n: 0 });
+      // role and collections are refused by name with the hint HTTP gives (one rule set).
+      for (const [tool, args, key] of [
+        ["invite_user", { user: `${name}5`, role: "editor" }, "role"],
+        ["update_user", { user: name, collections: ["news"] }, "collections"],
+      ] as const) {
+        const r = await call(client, tool, args);
+        expect(r.isError).toBe(true);
+        expect(r.content[0].text).toContain(`Unrecognized key: "${key}"`);
+        expect(r.content[0].text).toContain(ROLES_MOVED_HINT);
+      }
+      // Any other unknown key keeps the plain refusal.
+      expect((await call(client, "update_user", { user: name, colour: "red" })).content[0].text).not.toContain(ROLES_MOVED_HINT);
     }
+  });
+
+  it("invite_user and update_user refuse role and collections with the 0.36.0 hint", async () => {
+    const client = await connect(await managerKey());
+    await userKey("editor", "ed");
+    for (const [tool, args] of [
+      ["invite_user", { user: "Kai", role: "editor" }],
+      ["invite_user", { user: "Kai", collections: ["news"] }],
+      ["update_user", { user: "ed", role: "contributor" }],
+      ["update_user", { user: "ed", collections: ["news"], role: "editor" }],
+    ] as const) {
+      const r = await call(client, tool, args);
+      expect(r.isError, `${tool} ${JSON.stringify(args)}`).toBe(true);
+      expect(r.content[0].text).toContain("role and collections became one table in 0.36.0");
+    }
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE name = 'Kai'").first()).toEqual({ n: 0 });
+    expect((await env.DB.prepare("SELECT roles FROM users WHERE id = 'u_ed'").first())!.roles).toBe('{"*":"editor"}');
+  });
+
+  it("no tool gives submitter", async () => {
+    for (const key of [await managerKey(), K, await appKey(K)]) {
+      const client = await connect(key);
+      for (const [tool, args] of [
+        ["invite_user", { user: "form", roles: { inquiries: "submitter" } }],
+        ["update_user", { user: "owner", roles: { inquiries: "submitter" } }],
+      ] as const) {
+        const r = await call(client, tool, args);
+        expect(r.isError, `${tool}`).toBe(true);
+        // Refused by the schema before the tool runs: plain text, not the core's JSON error body.
+        expect(() => JSON.parse(r.content[0].text)).toThrow();
+        expect(r.content[0].text).toMatch(/roles/);
+      }
+    }
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE roles LIKE '%submitter%'").first()).toEqual({ n: 0 });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM activity WHERE action LIKE 'user.%'").first()).toEqual({ n: 0 });
+  });
+
+  it('the media lines of { "*": editor, payroll: reader } name the files private to the collections where it is an editor, as the core decides', async () => {
+    const text = (await connect(await userKey({ "*": "editor", payroll: "reader" }, "pat"))).getInstructions()!;
+    expect(text).not.toContain("move any media");
+    expect(text).not.toContain("delete_media moves media to the trash");
+    expect(text).toContain(
+      "- move public media, and files private to the collections where you are an editor, to the trash and restore them, and find media no entry uses (delete_media, prune_media)",
+    );
+    expect(text).toContain(
+      "- change files private to the collections where you are not an editor, or move them unless you uploaded them and no entry uses them",
+    );
+    // A plain "*": editor keeps the short lines.
+    const plain = (await connect(await userKey("editor", "ed"))).getInstructions()!;
+    expect(plain).toContain("- move any media to the trash and restore it, and find media no entry uses (delete_media, prune_media)");
+  });
+
+  it("a delegate's invite_user needs roles and stays within the bound", async () => {
+    await call(await connect(K), "create_collection", news);
+    const deeKey = await userKey({ news: "editor", column: "contributor" }, "dee", "u_dee", { canInvite: true });
+    for (const key of [deeKey, await appKey(deeKey)]) {
+      const client = await connect(key);
+      const tools = (await client.listTools()).tools;
+      const tool = (n: string) => tools.find((t) => t.name === n)!;
+      expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(["invite_user", "update_user", "remove_user", "list_users"]));
+      expect(tools.map((t) => t.name)).not.toContain("empty_trash");
+      expect(tool("invite_user").description).toContain("at or below your own role in each collection");
+      expect(tool("list_users").description).toContain("the users you invited");
+      // invitedBy: null is an admin's own key's; the delegate's update_user does not offer it in its text.
+      expect(tool("update_user").description).not.toContain("invitedBy");
+      expect(client.getInstructions()).toContain(
+        "- invite people into the collections you work in, at or below your own role there, and change or remove only the people you invited (invite_user, update_user, remove_user; list_users shows them)",
+      );
+      // A delegate never invites themselves: the people note keeps only what applies to their invitees.
+      expect(client.getInstructions()).not.toContain("on yourself");
+      expect(JSON.stringify(tool("invite_user"))).not.toMatch(/on yourself/i);
+      expect(client.getInstructions()).toContain("replace: true also revokes their other keys. remove_user");
+    }
+    expect((await connect(await userKey("manager", "mia"))).getInstructions()).toContain("replace: true also revokes their other keys (on yourself,");
+    const client = await connect(deeKey);
+    const missing = await call(client, "invite_user", { user: "newbie" });
+    expect(errorOf(missing)).toMatchObject({
+      code: "validation_failed",
+      issues: [{ path: "roles", message: "roles is required: give the new user's roles, within yours (editor in news; contributor in column)" }],
+    });
+    const wider = await call(client, "invite_user", { user: "newbie", roles: { news: "editor", column: "editor" } });
+    expect(errorOf(wider)).toEqual({
+      code: "forbidden", message: "A user you invite gets no more than you have",
+      hint: "Wider than yours in: column (editor; you are contributor). Give a lower role there, or ask a manager or admin.",
+    });
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE name = 'newbie'").first()).toEqual({ n: 0 });
+    const invited = await call(client, "invite_user", { user: "newbie", roles: { news: "contributor" } });
+    expect(invited.isError).toBeUndefined();
+    expect(invited.structuredContent.user).toMatchObject({ name: "newbie", roles: { news: "contributor" }, canInvite: false, invitedBy: "u_dee" });
+    // list_users shows only the delegate's invitees; update_user stays within the bound and gives no canInvite.
+    expect((await call(client, "list_users")).structuredContent.items.map((u: Out) => u.name)).toEqual(["newbie"]);
+    expect((await call(client, "update_user", { user: "newbie", roles: { news: "editor" } })).structuredContent.user.roles).toEqual({ news: "editor" });
+    expect(errorOf(await call(client, "update_user", { user: "newbie", canInvite: true }))).toEqual({
+      code: "forbidden", message: "Only a manager or admin gives the invite permission",
+    });
+    expect(errorOf(await call(client, "remove_user", { user: "owner" }))).toMatchObject({ code: "forbidden", message: "You manage only the users you invited" });
+    expect((await call(client, "remove_user", { user: "newbie" })).structuredContent.user.removedAt).toEqual(expect.any(String));
+  });
+
+  it("update_user takes canInvite and invitedBy: null", async () => {
+    await userKey({ news: "editor" }, "dee", "u_dee", { canInvite: true });
+    await userKey({ news: "contributor" }, "hana", "u_hana", { invitedBy: "u_dee" });
+    await userKey("editor", "ed");
+    const { tools } = await (await connect(K)).listTools();
+    const update = tools.find((t) => t.name === "update_user")!;
+    const props = update.inputSchema.properties as Record<string, { type?: string }>;
+    expect(Object.keys(props).sort()).toEqual(["canInvite", "invitedBy", "message", "name", "roles", "user"]);
+    expect(props.canInvite!.type).toBe("boolean");
+    expect(props.invitedBy!.type).toBe("null");
+    expect(update.description).toContain("invitedBy: null makes an invitee independent (an admin's own key only)");
+
+    const manager = await connect(await managerKey());
+    expect((await call(manager, "update_user", { user: "ed", canInvite: true })).structuredContent.user).toMatchObject({ name: "ed", canInvite: true });
+    expect(errorOf(await call(manager, "update_user", { user: "hana", invitedBy: null }))).toMatchObject({
+      code: "forbidden", message: "Only an admin makes an invitee independent",
+    });
+    expect(errorOf(await call(await connect(await appKey(K)), "update_user", { user: "hana", invitedBy: null }))).toMatchObject({
+      code: "forbidden", message: "A child key cannot make an invitee independent",
+    });
+    const wrong = await call(await connect(K), "update_user", { user: "hana", invitedBy: "u_ed" });
+    expect(wrong.isError).toBe(true);
+    expect((await env.DB.prepare("SELECT invited_by FROM users WHERE id = 'u_hana'").first())!.invited_by).toBe("u_dee");
+    const freed = await call(await connect(K), "update_user", { user: "hana", invitedBy: null, canInvite: true });
+    expect(freed.structuredContent.user).toMatchObject({ name: "hana", invitedBy: null, canInvite: true });
+    // Narrowing a delegate over MCP answers the invitees now wider, as the HTTP API does.
+    await userKey({ news: "editor" }, "kim", "u_kim", { invitedBy: "u_dee" });
+    expect((await call(manager, "update_user", { user: "dee", roles: { news: "contributor" } })).structuredContent)
+      .toMatchObject({ user: { name: "dee" }, widerInvitees: ["kim"] });
   });
 
   it("invite_user takes where: valid, invalid, wider or with an unknown kind (nothing written), and copied when left out", async () => {
@@ -873,7 +1020,7 @@ describe("roles", () => {
     expect(invited.isError).toBeUndefined();
     const { user, keyId, invitation } = invited.structuredContent;
     expect(Object.keys(invited.structuredContent).sort()).toEqual(["invitation", "keyId", "user"]);
-    expect(user).toMatchObject({ name: "Tanaka", role: "editor", removedAt: null });
+    expect(user).toMatchObject({ name: "Tanaka", roles: { "*": "editor" }, removedAt: null });
     expect(keyId).toMatch(/^k_/);
     expect(invitation).toContain("Website:    https://cafe.example.com   (its pages show the CMS content)");
     expect(invitation).toContain(`as Tanaka (editor)`);
@@ -885,17 +1032,17 @@ describe("roles", () => {
     expect(await toolNames(await connect(key1))).toEqual(editorTools);
 
     const again = (await call(client, "invite_user", { user: "Tanaka" })).structuredContent;
-    expect(again.user).toMatchObject({ id: user.id, role: "editor" });
+    expect(again.user).toMatchObject({ id: user.id, roles: { "*": "editor" } });
     expect(again.keyId).not.toBe(keyId);
     const ticket2 = /^Invitation: +(\S+)$/m.exec(again.invitation)![1]!;
     expect(ticket2).not.toBe(ticket1);
     const key2 = await exchangeTicket(ticket2);
 
-    expect((await call(client, "update_user", { user: "Tanaka", role: "manager" })).structuredContent.user).toMatchObject({ id: user.id, role: "manager" });
-    const owner = await call(client, "update_user", { user: "owner", role: "editor" });
+    expect((await call(client, "update_user", { user: "Tanaka", roles: { "*": "manager" } })).structuredContent.user).toMatchObject({ id: user.id, roles: { "*": "manager" } });
+    const owner = await call(client, "update_user", { user: "owner", roles: { "*": "editor" } });
     expect(owner.isError).toBe(true);
     expect(errorOf(owner)).toMatchObject({ code: "forbidden", hint: "Only an admin can change an admin. Ask the site's administrator." });
-    const reader = await call(client, "invite_user", { user: "svc", role: "reader" });
+    const reader = await call(client, "invite_user", { user: "svc", roles: { "*": "reader" } });
     expect(reader.isError).toBe(true);
     expect(errorOf(reader).code).toBe("forbidden");
 
@@ -906,7 +1053,7 @@ describe("roles", () => {
     for (const k of [key1, key2]) expect((await post(k, { jsonrpc: "2.0", id: 1, method: "tools/list" })).status).toBe(401);
 
     const listed = (await call(client, "list_users", {})).structuredContent.items;
-    expect(listed).toEqual(expect.arrayContaining([expect.objectContaining({ id: "u_owner", name: "owner", role: "admin" })]));
+    expect(listed).toEqual(expect.arrayContaining([expect.objectContaining({ id: "u_owner", name: "owner", roles: { "*": "admin" } })]));
     expect(listed.map((u: Out) => u.name)).not.toContain("svc");
   });
 
@@ -928,18 +1075,18 @@ describe("roles", () => {
     const client = await connect(await appKey(K));
     const before = await snapshot();
     for (const [name, args, refusal] of [
-      ["invite_user", { user: "newbie", role: "admin" }, CANNOT_GIVE],
-      ["invite_user", { user: "svc", role: "reader" }, CANNOT_GIVE],
+      ["invite_user", { user: "newbie", roles: { "*": "admin" } }, CANNOT_GIVE],
+      ["invite_user", { user: "svc", roles: { "*": "reader" } }, CANNOT_GIVE],
       ["invite_user", { user: "owner" }, OUT_OF_REACH],
       ["invite_user", { user: "owner", replace: true }, OUT_OF_REACH],
       ["invite_user", { user: "u_owner", replace: true }, OUT_OF_REACH],
       ["invite_user", { user: "adm" }, OUT_OF_REACH],
-      ["invite_user", { user: "gone", role: "editor" }, OUT_OF_REACH],
-      ["invite_user", { user: "web", role: "editor" }, OUT_OF_REACH],
-      ["update_user", { user: "ed", role: "admin" }, CANNOT_GIVE],
-      ["update_user", { user: "ed", role: "reader" }, CANNOT_GIVE],
+      ["invite_user", { user: "gone", roles: { "*": "editor" } }, OUT_OF_REACH],
+      ["invite_user", { user: "web", roles: { "*": "editor" } }, OUT_OF_REACH],
+      ["update_user", { user: "ed", roles: { "*": "admin" } }, CANNOT_GIVE],
+      ["update_user", { user: "ed", roles: { "*": "reader" } }, CANNOT_GIVE],
       ["update_user", { user: "owner", name: "boss" }, OUT_OF_REACH],
-      ["update_user", { user: "adm", role: "editor" }, OUT_OF_REACH],
+      ["update_user", { user: "adm", roles: { "*": "editor" } }, OUT_OF_REACH],
       ["update_user", { user: "web", name: "web2" }, OUT_OF_REACH],
       ["remove_user", { user: "owner" }, OUT_OF_REACH],
       ["remove_user", { user: "adm" }, OUT_OF_REACH],
@@ -951,9 +1098,9 @@ describe("roles", () => {
       expect(await snapshot(), `${name} ${JSON.stringify(args)}`).toEqual(before);
     }
     // The app key still works, and managers, editors and contributors are in reach as before.
-    expect((await call(client, "update_user", { user: "ed", role: "manager" })).structuredContent.user).toMatchObject({ name: "ed", role: "manager" });
-    const invited = (await call(client, "invite_user", { user: "Cam", role: "contributor" })).structuredContent;
-    expect(invited.user).toMatchObject({ name: "Cam", role: "contributor" });
+    expect((await call(client, "update_user", { user: "ed", roles: { "*": "manager" } })).structuredContent.user).toMatchObject({ name: "ed", roles: { "*": "manager" } });
+    const invited = (await call(client, "invite_user", { user: "Cam", roles: { "*": "contributor" } })).structuredContent;
+    expect(invited.user).toMatchObject({ name: "Cam", roles: { "*": "contributor" } });
     expect((await call(client, "remove_user", { user: "Cam" })).structuredContent.user.removedAt).toEqual(expect.any(String));
     expect((await call(client, "list_users", {})).structuredContent.items.map((u: Out) => u.name).sort())
       .toEqual(["Cam", "adm", "ed", "gone", "owner", "web"]);
@@ -982,7 +1129,7 @@ describe("roles", () => {
 
   // The reviewed text of each role (Workers Free and Paid) is pinned in mcp-snapshots.test.ts, with the tool lists.
 
-  it("a scoped editor's instructions name its collections; it lists only those and is refused outside them", async () => {
+  it("an editor in some collections: the instructions name its roles; it lists only those and is refused outside them", async () => {
     const admin = await connect(K);
     await call(admin, "create_collection", news);
     await call(admin, "create_collection", { name: "ledger", public: false, fields: [{ name: "title", type: "text" }] });
@@ -990,19 +1137,20 @@ describe("roles", () => {
     const client = await connect(key);
     const text = client.getInstructions()!;
     await expect(text).toMatchFileSnapshot("./__snapshots__/mcp-instructions-editor-scoped.txt");
-    // One consistent story: it reads and works only in its collections, and a collection it does not see may be outside them.
+    // One consistent story: it reads and works only where it has a role, and a collection it does not see may be outside them.
+    expect(text.split("\n")[1]).toBe("Your roles: editor in events and news.");
     expect(text).toContain(
-      "- read every entry of your collections (news, events), drafts and entries waiting for review included; you work only in these, and any other collection looks to you as it does to a visitor (list_collections does not show it)",
+      "- read every entry of the collections where you have a role, drafts and entries waiting for review included where you are a contributor or editor; any other collection looks to you as it does to a visitor",
     );
     expect(text).not.toContain("read every collection and entry");
     expect(text).toContain(
-      "The list holds only your collections: if the one you need is not in it, it is outside your collections or does not exist. Ask a manager or admin to add it to your collections; an admin creates collections.",
+      "list_collections holds what you may read, the collections where you have a role: if the one you need is not in it, you have no role there or it does not exist. Ask a manager or admin to give you a role in it; an admin creates collections.",
     );
     expect(text).not.toContain("If the collection you need does not exist, ask an admin to create it.");
     expect((await call(client, "list_collections")).structuredContent.items.map((c: { name: string }) => c.name)).toEqual(["news"]);
     const denied = await call(client, "create_entry", { collection: "ledger", data: { title: "x" } });
     expect(denied.isError).toBe(true);
-    expect(errorOf(denied)).toMatchObject({ code: "forbidden", message: "This key works only in news, events" });
+    expect(errorOf(denied)).toMatchObject({ code: "forbidden", message: 'This key has no role in "ledger"' });
     expect(errorOf(await call(client, "get_collection", { name: "ledger" })).code).toBe("not_found");
     // Entry tools stay an editor's; the media tools that change an item are there for the files private to its collections,
     // and say so; prune_media (site-wide) is not.
@@ -1468,7 +1616,7 @@ describe("write limits over MCP", () => {
 
     const client = await connect(mcpKey);
     const outside = await call(client, "create_entry", { collection: "events", data: { title: "a" } });
-    expect(errorOf(outside)).toMatchObject({ code: "forbidden", message: "This key works only in news" });
+    expect(errorOf(outside)).toMatchObject({ code: "forbidden", message: 'This key has no role in "events"' });
     expect(errorOf(await call(client, "create_entry", { collection: "news", data: { title: "b" } }))).toMatchObject({ code: "rate_limited" });
 
     expect((await api("POST", "/api/events", { key: httpKey, body: { data: { title: "a" } } })).status).toBe(403);
@@ -1809,7 +1957,7 @@ describe("message over MCP", () => {
     const created = (await call(client, "list_entries", { collection: "news", status: "all" })).structuredContent.items[0];
     await call(client, "delete_entry", { collection: "news", id: created.id, message: "duplicate" });
     await call(client, "restore_from_trash", { id: created.id, message: "kept after all" });
-    await call(client, "invite_user", { user: "cam", role: "contributor", message: "joins the team" });
+    await call(client, "invite_user", { user: "cam", roles: { "*": "contributor" }, message: "joins the team" });
     const { items } = (await call(client, "list_activity", { limit: 20 })).structuredContent;
     const messages = Object.fromEntries(items.map((i: Out) => [i.action, i.message]));
     expect(messages).toMatchObject({

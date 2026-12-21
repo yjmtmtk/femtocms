@@ -761,7 +761,7 @@
           "type": "string"
         },
         "alt": {
-          "description": "Alternative text describing the image (accessibility). Set it here for a public file: you cannot change it later (update_media changes it on files private to your collections).",
+          "description": "Alternative text describing the image (accessibility). Set it here for a public file: you cannot change it later (update_media changes it on files private to the collections where you are an editor).",
           "type": "string"
         },
         "new": {
@@ -917,7 +917,7 @@
   },
   {
     "name": "replace_media",
-    "description": "Replace a media file's content, keeping its id: entries follow without being edited. The old file stays as a version (the last 10 are kept) and restore_media_version brings it back. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). A larger local file goes through the CLI: `femtocms media replace <id> <file>`. Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl` (a private file has no `stableUrl`: it is null, and its `url` is a link that ends). With your key this works only for files private to your collections: public media needs an editor, manager or admin without a scope (it is shared across collections).",
+    "description": "Replace a media file's content, keeping its id: entries follow without being edited. The old file stays as a version (the last 10 are kept) and restore_media_version brings it back. Provide exactly one source: `url` (the server downloads it) or `base64` (with `filename`; for files up to 20 MB). A larger local file goes through the CLI: `femtocms media replace <id> <file>`. Returns the media object with the new `url` (versioned) and `stableUrl`; a `warning` says when the file type changed (an image field needs an image). Pages use `url`; print and QR codes use `stableUrl` (a private file has no `stableUrl`: it is null, and its `url` is a link that ends). With your key this works only for files private to the collections where you are an editor: public media needs a user with \"*\": editor, a manager or an admin (it is shared across collections).",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -961,7 +961,7 @@
   },
   {
     "name": "restore_media_version",
-    "description": "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions. With your key this works only for files private to your collections: public media needs an editor, manager or admin without a scope (it is shared across collections).",
+    "description": "Make an earlier version of a media file current again (it becomes a new version, so a restore can be undone). Get the number from list_media_versions. With your key this works only for files private to the collections where you are an editor: public media needs a user with \"*\": editor, a manager or an admin (it is shared across collections).",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -996,7 +996,7 @@
   },
   {
     "name": "update_media",
-    "description": "Change a media file's alternative text and/or make a private file public. The file itself and its URL stay the same. With your key this works only for files private to your collections: public media needs an editor, manager or admin without a scope (it is shared across collections).",
+    "description": "Change a media file's alternative text and/or make a private file public. The file itself and its URL stay the same. With your key this works only for files private to the collections where you are an editor: public media needs a user with \"*\": editor, a manager or an admin (it is shared across collections).",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1041,7 +1041,7 @@
   },
   {
     "name": "delete_media",
-    "description": "Delete media files: pass ids (1 to 100). This moves the item to the trash. It can be restored with restore_from_trash. Files private to your collections move whoever uploaded them; public media only when you uploaded it and no entry uses it, and never with force (it is shared across collections). All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Without permanent, unknown or already trashed ids move nothing. permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
+    "description": "Delete media files: pass ids (1 to 100). This moves the item to the trash. It can be restored with restore_from_trash. Files private to the collections where you are an editor move whoever uploaded them; public media only when you uploaded it and no entry uses it, and never with force (it is shared across collections). All or nothing: if an entry (not in the trash) uses any of them, in a field, a list or a Markdown link, nothing moves and the error names those entries. Remove them from the entries first, or pass force: true once the human agrees that those pages may break. Without permanent, unknown or already trashed ids move nothing. permanent: true deletes media for good instead, skipping the trash: only media you uploaded that no entry, trashed entry, revision or collection field default mentions (for example a photo uploaded by mistake). It cannot be undone: use it only when the person asks to delete it for good. Answers { deleted } instead of { trashed }.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1112,7 +1112,7 @@
   },
   {
     "name": "restore_from_trash",
-    "description": "Restore an entry, a file private to your collections, or public media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections.",
+    "description": "Restore an entry, a file private to a collection where you are an editor, or public media you uploaded that no entry uses, from the trash by its id (from list_trash). An admin restores collections.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",

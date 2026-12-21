@@ -436,7 +436,7 @@ describe("contributors and editors", () => {
 
   it("a contributor edits their draft with a second key and after a rename; createdBy shows the new name", async () => {
     const owner = userCtx("admin", "u_owner", "owner");
-    const { user } = await addUser(owner, { name: "hana", role: "contributor" });
+    const { user } = await addUser(owner, { name: "hana", roles: { "*": "contributor" } });
     const viaKey = async (key: string) => {
       const { role, user: u } = await resolveCaller(env, `Bearer ${key}`);
       return createCtx(env, "https://cms.test", role, u!);
@@ -450,7 +450,7 @@ describe("contributors and editors", () => {
 
     await updateUser(owner, "hana", { name: "Hanako" });
     const renamed = await viaKey(first.key);
-    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor", collections: null });
+    expect(renamed.user).toEqual({ id: user.id, name: "Hanako", role: "contributor", roles: { "*": "contributor" }, canInvite: false });
     const saved = await updateEntry(renamed, "news", draft.id, { data: { title: "c" } });
     const shown = await presentEntry(owner, await getCollection(owner, "news"), saved, {});
     expect(shown).toMatchObject({ createdBy: "Hanako", updatedBy: "Hanako", data: { title: "c" } });

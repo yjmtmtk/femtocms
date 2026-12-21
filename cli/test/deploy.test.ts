@@ -41,7 +41,7 @@ function readBuildAt(cwd: string | undefined): Record<string, unknown> | undefin
 interface Schema {
   tables: string[]; version?: string | null; webhookUrl?: string | null; siteAttached?: boolean | "unreadable"; uniqueState?: string[][];
 }
-const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "18" };
+const CURRENT_DB: Schema = { tables: ["collections", "entries", "settings", "users", "keys"], version: "19" };
 /** A 0.3.x database: it has `entries` and a `settings(key, value)` table, but no `schema_version` row in it. */
 const OLD_DB: Schema = { tables: ["collections", "entries", "api_keys", "media", "settings"] };
 const SCHEMA_SQL = /sqlite_master|schema_version|webhook_url|site_attached/;
@@ -207,7 +207,7 @@ describe("provision", () => {
     const raw = r.find("d1 raw")!.args;
     expect(raw.slice(0, 4)).toEqual(["d1", "raw", "db-123", "--sql"]);
     expect(raw).toHaveLength(5);
-    expect(raw[4]).toMatch(/^INSERT INTO users \(id, name, role, created_at\) SELECT 'u_owner', 'owner', 'admin', .*; INSERT OR IGNORE INTO keys \(id, user_id, hash, prefix, created_at\) VALUES \('k_/);
+    expect(raw[4]).toMatch(/^INSERT INTO users \(id, name, roles, created_at\) SELECT 'u_owner', 'owner', '\{"\*":"admin"\}', .*; INSERT OR IGNORE INTO keys \(id, user_id, hash, prefix, created_at\) VALUES \('k_/);
     expect(raw[4]).not.toContain(out.key); // only the hash and the prefix are stored
   });
 
@@ -281,7 +281,7 @@ describe("provision", () => {
     const out = await provision({ name: "femtocms", cf: r.run, log: (s) => logs.push(s), fetch: fakeFetch(200, "femtocms", "u_abc123def456").fn });
     expect(out.key).not.toBe(KEY);
     expect(out.keyIsNew).toBe(true);
-    expect(r.find("d1 raw")!.args[4]).toMatch(/SELECT 'u_owner', 'owner', 'admin'/);
+    expect(r.find("d1 raw")!.args[4]).toMatch(/SELECT 'u_owner', 'owner', '\{"\*":"admin"\}'/);
     expect(loadConfig().profiles.femtocms!.key).toBe(out.key);
     expect(logs.join("\n")).not.toContain(KEY);
   });
@@ -749,7 +749,7 @@ describe("runUpgrade", () => {
     seedProfile();
     const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "2" } });
     await expect(runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} })).rejects.toThrow(
-      /^The production database of "femtocms" was made by an older femtocms \(its database is not version 18\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy --confirm femtocms, then femtocms deploy --name femtocms\), then import the export with this version\./,
+      /^The production database of "femtocms" was made by an older femtocms \(its database is not version 19\), so this version cannot use it\. Nothing was changed\.\nTo keep its content: export it with the femtocms version that made it, rebuild \(femtocms --profile femtocms destroy --confirm femtocms, then femtocms deploy --name femtocms\), then import the export with this version\./,
     );
     expect(r.has("d1 migrations")).toBe(false);
     expect(r.has("deploy")).toBe(false);
@@ -796,10 +796,10 @@ describe("runUpgrade", () => {
 
   it("upgrade on a database from a newer femtocms says to update, with no rebuild steps, and applies nothing", async () => {
     seedProfile();
-    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "19" } });
+    const r = fakeRunner(upReplies(), { remote: { ...CURRENT_DB, version: "20" } });
     const err = await runUpgrade({ profile: "femtocms", cf: r.run, log: () => {} }).catch((e: Error) => e);
     expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("made by a newer femtocms (database version 19; this one knows 18)");
+    expect((err as Error).message).toContain("made by a newer femtocms (database version 20; this one knows 19)");
     expect((err as Error).message).not.toMatch(/destroy|--reset/);
     expect(r.has("d1 migrations")).toBe(false);
   });
@@ -1358,9 +1358,9 @@ describe("package", () => {
     expect(pkg.optionalDependencies).toBeUndefined();
   });
 
-  it("requires the Node versions cf requires, and is version 0.35.0", () => {
+  it("requires the Node versions cf requires, and is version 0.36.0", () => {
     expect(pkg.engines.node).toBe("^22.23.0 || ^24.22.0 || >=26.12.0");
-    expect(pkg.version).toBe("0.35.0");
+    expect(pkg.version).toBe("0.36.0");
   });
 });
 
@@ -1664,7 +1664,7 @@ describe("dev schema check and --reset", () => {
     const l = fakeLocal([{ femtocmsLocal: 1, schema: "mismatch", version: "2" }]);
     const err = await runDev({ cwd: proj, local: l.start, log: (m) => logs.push(m), onReady }).then(() => undefined, (e: Error) => e);
     expect(err?.message).toBe(
-      "The local database was made by an older femtocms (its database is not version 18), so this version cannot use it. Nothing was changed.\n" +
+      "The local database was made by an older femtocms (its database is not version 19), so this version cannot use it. Nothing was changed.\n" +
         "To keep its content: export it with the femtocms version that made it, rebuild (femtocms dev --reset deletes the local database), then import the export with this version. See \"Database version\" in docs/reference.md.",
     );
     expect(readLocalState(dirOf())).toEqual(saved);
@@ -1675,9 +1675,9 @@ describe("dev schema check and --reset", () => {
 
   it("a newer result gives the update message, and local.json stays as it was", async () => {
     const saved = seeded();
-    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "19" }]);
+    const l = fakeLocal([{ femtocmsLocal: 1, schema: "newer", version: "20" }]);
     await expect(runDev({ cwd: proj, local: l.start, log: () => {} })).rejects.toThrow(new Error(
-      "This database was made by a newer femtocms (database version 19; this one knows 18). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (database version 20; this one knows 19). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     ));
     expect(readLocalState(dirOf())).toEqual(saved);
   });
@@ -1914,7 +1914,7 @@ describe("deploy", () => {
       log.calls.push({ config, opts });
       if (config.mode === "check") {
         o.onCheck?.();
-        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "18" }, exited: Promise.resolve(0), stop: async () => {} };
+        return { result: o.check ?? { femtocmsLocal: 1, schema: "current", version: "19" }, exited: Promise.resolve(0), stop: async () => {} };
       }
       if (o.fail) throw o.fail;
       log.starts.push(`${opts.cwd} ${config.port}`);
@@ -2113,9 +2113,9 @@ describe("deploy", () => {
     seedLocal();
     const s = sites();
     const r = fakeRunner(happy());
-    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "19" } });
+    const st = starter(s, { check: { femtocmsLocal: 1, schema: "newer", version: "20" } });
     await expect(runDeploy({ ...base(s, st, r), log: () => {} })).rejects.toThrow(
-      "This database was made by a newer femtocms (database version 19; this one knows 18). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
+      "This database was made by a newer femtocms (database version 20; this one knows 19). Update femtocms (for example npx femtocms@latest). Nothing was changed.",
     );
     expect(r.calls).toHaveLength(0);
   });
@@ -2782,7 +2782,7 @@ describe("deploy keeps the profile's URL and headers, and stops when the saved k
     expect(out.keyIsNew).toBe(true);
     expect(out.key).not.toBe(KEY);
     expect(f.calls.some((c) => c.at.endsWith("/api/me"))).toBe(false);
-    expect(r.find("d1 raw")!.args[4]).toMatch(/SELECT 'u_owner', 'owner', 'admin'/);
+    expect(r.find("d1 raw")!.args[4]).toMatch(/SELECT 'u_owner', 'owner', '\{"\*":"admin"\}'/);
     expect(loadConfig().profiles.femtocms).toEqual({ url: CUSTOM, key: out.key, site: SAVED_SITE, headers: HEADERS });
     expect(logs.join("\n")).toContain("Creating the owner key");
     expect(logs.join("\n")).not.toContain(KEY);

@@ -200,7 +200,7 @@ function formGuide(site: GuideSite): string {
     "Do not mark a field `unique` when its values are personal (an email): anyone holding the form key could then test whether a value was already sent.",
     "",
     "## 3. Add a submitter and its key",
-    `    ${cms} users add contact-form --role submitter --collections inquiries -m "key for the contact form"`,
+    `    ${cms} users add contact-form --roles inquiries=submitter -m "key for the contact form"`,
     `    ${cms} keys create contact-form --label "contact form" --limit 5/minute --limit 100/day -m "key for the contact form"`,
     `The key is printed once. Keep it on the site's server as FEMTOCMS_FORM_KEY (a Worker secret, or an environment variable for PHP or Node), next to ${urlSetting(site)}. A submitter creates drafts in its collections and reads nothing a visitor cannot. The limits count writes per UTC minute and day: a spammer can use them up and stop the form until the window ends, but never use the site's quota. Keeping the form open against bots (Cloudflare Turnstile, WAF rate limiting rules) is up to the site, outside femtocms. The first \`femtocms deploy\` copies local users and keys to the live site; on a site that is already live, make the key there.`,
     "",
@@ -221,7 +221,7 @@ function formGuide(site: GuideSite): string {
     "",
     "## 5. Read the submissions",
     `    ${cms} entries list inquiries --status draft`,
-    `Each inquiry is a draft (a plain \`entries list\` shows only published entries). Publish the ones you have answered, or trash what is done (\`entries delete inquiries <id> -m "<why>"\`). If the key is abused, \`keys revoke <id> -m "<why>"\` it and make a new one. More (scopes, expiry, limits): "Users and roles" in ${REFERENCE}`,
+    `Each inquiry is a draft (a plain \`entries list\` shows only published entries). Publish the ones you have answered, or trash what is done (\`entries delete inquiries <id> -m "<why>"\`). If the key is abused, \`keys revoke <id> -m "<why>"\` it and make a new one. More (roles, expiry, limits): "Users and roles" in ${REFERENCE}`,
   );
   return lines.join("\n") + "\n";
 }
@@ -241,9 +241,9 @@ function reservationsGuide(site: GuideSite): string {
     `\`seats\` is a ledger: each reservation is a line, a positive line opens seats and a negative line books them. The sum of an event's lines may never go below 0: a write that would take it below 0 is refused with 409 conflict, even when many arrive at once. Drafts count too: a draft is a provisional booking, publishing confirms it, trashing cancels it and gives the seats back ("Ledgers" in ${REFERENCE}).`,
     "",
     "## 3. Two users, both keys on the server",
-    `    ${cms} users add booking-form --role submitter --collections reservations -m "key for the booking form"`,
+    `    ${cms} users add booking-form --roles reservations=submitter -m "key for the booking form"`,
     `    ${cms} keys create booking-form --label "booking form" --limit 60/minute --limit 2000/day -m "key for the booking form"`,
-    `    ${cms} users add booking-seats --role reader --collections reservations -m "reads the seats left"`,
+    `    ${cms} users add booking-seats --roles reservations=reader -m "reads the seats left"`,
     `    ${cms} keys create booking-seats --label "seats left" -m "reads the seats left"`,
     `Keep both keys on the site's server as FEMTOCMS_BOOKING_KEY and FEMTOCMS_SEATS_KEY, next to ${urlSetting(site)}, never in a page: a key in a page can send any amount (+100 seats, or -50 to take them all), and the reader sees confirmed bookings with names.`,
     "",
@@ -285,7 +285,7 @@ function attachmentsGuide(site: GuideSite): string {
     "`maxSize` (bytes) is required: without it a form cannot upload into the field, so a visitor cannot fill the storage. `accept` keeps other types out (a mismatch is 400). Both are checked again when the entry is created.",
     "",
     "## 3. Add a submitter and its key",
-    `    ${cms} users add apply-form --role submitter --collections applications -m "key for the application form"`,
+    `    ${cms} users add apply-form --roles applications=submitter -m "key for the application form"`,
     `    ${cms} keys create apply-form --label "application form" --limit 5/minute --limit 100/day -m "key for the application form"`,
     `Keep the key on the site's server as FEMTOCMS_APPLY_KEY, next to ${urlSetting(site)}, never in a page. Each upload and each entry counts as one write against the limits. The file is private from the start: no visitor and no submitter can open it, not even the one who sent it.`,
     "",

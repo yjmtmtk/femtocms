@@ -54,6 +54,18 @@ describe("what each session reads", () => {
     await pin("editor-scoped", await userKey("editor", "ed", "u_ed", { collections: ["news", "events"] }));
   });
 
+  it("editor in one collection, reader elsewhere", async () => {
+    await pin("editor-table", await userKey({ "*": "reader", news: "editor" }, "ted"));
+  });
+
+  it("editor everywhere but a reader in one collection (same tools as editor)", async () => {
+    await pin("editor-carve-out", await userKey({ "*": "editor", payroll: "reader" }, "pat"), { tools: "editor" });
+  });
+
+  it("delegate", async () => {
+    await pin("delegate", await userKey({ news: "editor", column: "contributor" }, "dee", "u_dee", { canInvite: true }));
+  });
+
   it("contributor, without and with a scope (same tools)", async () => {
     await pin("contributor", await userKey("contributor", "hanako"));
     await pin("contributor-scoped", await userKey("contributor", "sc", "u_sc", { collections: ["news"] }), { tools: "contributor" });

@@ -4,7 +4,7 @@ import {
   assertCanChangeMedia, assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff, requireAdmin, requireManager,
 } from "../src/core/access";
 import { createCtx, type Ctx } from "../src/core/context";
-import { canManagePeople, canManageRole, canPublish, isStaff, MANAGER_ROLES, SCOPED_ROLES, USER_ROLES, type Role } from "../src/core/roles";
+import { canManagePeople, canPublish, isStaff, USER_ROLES, type Role } from "../src/core/roles";
 import { ORIGIN, userCtx } from "./fixtures/users";
 
 type Outcome = "ok" | "forbidden" | "unauthorized";
@@ -71,19 +71,12 @@ describe("roles (spec §4.2)", () => {
     expect(got).toEqual(expected);
   });
 
-  it("the role helpers: staff and draft readers are contributor, editor, manager and admin; publishers are editor, manager and admin; people are managed by managers (manager, editor, contributor) and admins (all)", () => {
+  it("the role helpers: staff and draft readers are contributor, editor, manager and admin; publishers are editor, manager and admin; managers and admins manage people (who whom: canManageUser in roles.test.ts)", () => {
     expect(USER_ROLES).toEqual(["admin", "manager", "editor", "contributor", "reader", "submitter"]);
-    expect(SCOPED_ROLES).toEqual(["editor", "contributor", "reader", "submitter"]);
     const roles: Role[] = [...USER_ROLES, "public"];
     expect(roles.filter(isStaff)).toEqual(["admin", "manager", "editor", "contributor"]);
     expect(roles.filter(canPublish)).toEqual(["admin", "manager", "editor"]);
     expect(roles.filter(canManagePeople)).toEqual(["admin", "manager"]);
-    expect(MANAGER_ROLES).toEqual(["manager", "editor", "contributor"]);
-    for (const actor of roles) {
-      for (const target of USER_ROLES) {
-        expect(canManageRole(actor, target), `${actor} → ${target}`).toBe(actor === "admin" || (actor === "manager" && MANAGER_ROLES.includes(target)));
-      }
-    }
   });
 
   it("own means created by this user id: a NULL owner is nobody's, and a context without a user owns nothing", () => {

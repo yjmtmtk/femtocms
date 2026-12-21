@@ -7,6 +7,7 @@ import { resolveProfile, type Connection } from "../config";
 import { bundledPaths } from "../deploy/site-config";
 import { commandLabel, resolveTool, toolRunner, type Runner } from "../deploy/tools";
 import { print, printError } from "../output";
+import type { RoleTable } from "../../../worker/src/core/roles";
 
 /** Run a command body, routing any failure through printError (never prints keys). */
 export function guarded<A extends unknown[]>(
@@ -20,6 +21,16 @@ export function guarded<A extends unknown[]>(
       printError(e, { json: isJson(cmd) });
     }
   };
+}
+
+/** The answer of a Worker older than 0.36.0: its users have a role and collections, not a role table. */
+export const ROLES_NEED_UPGRADE =
+  "This site's Worker is older than 0.36.0 and answers without role tables. Run femtocms upgrade, then run this again";
+
+/** A user's role table from an answer; throws ROLES_NEED_UPGRADE when the answer has none (a Worker older than 0.36.0). */
+export function rolesOf(user: { roles?: unknown }): RoleTable {
+  if (typeof user.roles !== "object" || user.roles === null) throw new Error(ROLES_NEED_UPGRADE);
+  return user.roles as RoleTable;
 }
 
 export const isJson = (cmd: Command): boolean => Boolean(cmd.optsWithGlobals().json);

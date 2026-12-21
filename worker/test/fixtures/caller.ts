@@ -6,7 +6,7 @@ import type { Role } from "../../src/core/roles";
 /**
  * The role and user an Authorization header stands for, read the way callerCtx reads it (no header -> public; a malformed,
  * unknown or revoked key, or one of a removed user -> `unauthorized`; an expired key -> `key_expired`). Only for tests
- * that check whether a key works: it leaves out the user's scope and the key's limits.
+ * that check whether a key works: it leaves out the user's role table and canInvite, and the key's limits; role is the strongest role of the table.
  */
 export async function resolveCaller(
   env: Env, authorization: string | null, waitUntil?: (p: Promise<unknown>) => void,

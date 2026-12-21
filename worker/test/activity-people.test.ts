@@ -1,12 +1,14 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { listActivity } from "../src/core/activity";
 import { createCollection } from "../src/core/collections";
 import { createCtx, type Ctx } from "../src/core/context";
 import { createEntry } from "../src/core/entries";
-import { inviteUser } from "../src/core/invitations";
+import { inviteUser, redeemInvitation } from "../src/core/invitations";
 import { hashKey } from "../src/core/key-format";
 import { createKey, issueChildKey, revokeKey } from "../src/core/keys";
 import { uploadMedia } from "../src/core/media";
+import type { RoleTable } from "../src/core/roles";
 import { exportData, importData } from "../src/core/transfer";
 import { resetSite } from "../src/core/trash";
 import { emptyTrash } from "../src/core/trash";
@@ -38,9 +40,9 @@ beforeEach(async () => {
 
 describe("users", () => {
   it("users add, restore, update and remove", async () => {
-    const { user: ed } = await addUser(mia(), { name: "ed", role: "editor" });
+    const { user: ed } = await addUser(mia(), { name: "ed", roles: { "*": "editor" } });
     await updateUser(mia(), "ed", { name: "ed2" });
-    await updateUser(mia(), "ed2", { role: "manager" });
+    await updateUser(mia(), "ed2", { roles: { "*": "manager" } });
     await createKey(admin(), ed.id);
     await createKey(admin(), ed.id);
     await clear();
@@ -51,23 +53,23 @@ describe("users", () => {
     ]);
     expect(detailOf(rows[0])).toEqual({ keys: 2 });
     await clear();
-    await addUser(mia(), { name: "ED2", role: "contributor" });
+    await addUser(mia(), { name: "ED2", roles: { "*": "contributor" } });
     rows = await activity();
     expect(rows).toEqual([expect.objectContaining({ action: "user.add", target_type: "user", target_id: ed.id, label: "ed2" })]);
-    expect(detailOf(rows[0])).toEqual({ role: "contributor", restored: true });
+    expect(detailOf(rows[0])).toEqual({ roles: { "*": "contributor" }, restored: true });
   });
 
   it("add, rename and role change rows", async () => {
-    const { user: ed } = await addUser(mia(), { name: "ed", role: "editor" });
+    const { user: ed } = await addUser(mia(), { name: "ed", roles: { "*": "editor" } });
     await updateUser(mia(), "ed", { name: "ed2" });
-    await updateUser(mia(), "ed2", { role: "manager" });
-    await updateUser(admin(), "ed2", { name: "ed3", role: "editor" });
+    await updateUser(mia(), "ed2", { roles: { "*": "manager" } });
+    await updateUser(admin(), "ed2", { name: "ed3", roles: { "*": "editor" } });
     const rows = await activity();
     expect(rows.map((r) => [r.action, r.target_type, r.target_id, r.label, detailOf(r)])).toEqual([
-      ["user.add", "user", ed.id, "ed", { role: "editor" }],
+      ["user.add", "user", ed.id, "ed", { roles: { "*": "editor" } }],
       ["user.update", "user", ed.id, "ed2", { name: { from: "ed", to: "ed2" } }],
-      ["user.update", "user", ed.id, "ed2", { role: { from: "editor", to: "manager" } }],
-      ["user.update", "user", ed.id, "ed3", { name: { from: "ed2", to: "ed3" }, role: { from: "manager", to: "editor" } }],
+      ["user.update", "user", ed.id, "ed2", { roles: { from: { "*": "editor" }, to: { "*": "manager" } } }],
+      ["user.update", "user", ed.id, "ed3", { name: { from: "ed2", to: "ed3" }, roles: { from: { "*": "manager" }, to: { "*": "editor" } } }],
     ]);
     expect(rows[0]).toMatchObject({ user_id: "u_mia", user_name: "mia", key_id: "k_mia", connection: "claude.ai", collection: null });
   });
@@ -76,7 +78,7 @@ describe("users", () => {
     const { user, keyId } = await inviteUser(mia(), { user: "hana", label: "claude" });
     const rows = await activity();
     expect(rows.map((r) => [r.action, r.target_id, r.label, detailOf(r)])).toEqual([
-      ["user.add", user.id, "hana", { role: "editor" }],
+      ["user.add", user.id, "hana", { roles: { "*": "editor" } }],
       ["key.create", keyId, "claude", { user: "hana", invitation: true }],
     ]);
   });
@@ -145,7 +147,7 @@ describe("keys", () => {
     const h = holdWrite(mia(), /^\s*UPDATE keys\b/i);
     const call = revokeKey(h.ctx, k.info.id);
     await h.reached;
-    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"admin"}' WHERE id = 'u_ed'`).run();
     h.release();
     await expect(call).rejects.toMatchObject(ADMIN_TARGET);
     expect(await activity()).toEqual([]);
@@ -155,7 +157,7 @@ describe("keys", () => {
     const h = holdWrite(mia(), /^\s*UPDATE users\b/i);
     const call = updateUser(h.ctx, "ed", { name: "x" });
     await h.reached;
-    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"admin"}' WHERE id = 'u_ed'`).run();
     h.release();
     await expect(call).rejects.toMatchObject(ADMIN_TARGET);
     expect(await activity()).toEqual([]);
@@ -165,8 +167,8 @@ describe("keys", () => {
 describe("no-op calls", () => {
   it("no-op people and webhook calls log nothing", async () => {
     await seedUser("u_ed", "ed", "editor");
-    await updateUser(mia(), "ed", { name: "ed", role: "editor" });
-    await updateUser(mia(), "ed", { role: "editor" });
+    await updateUser(mia(), "ed", { name: "ed", roles: { "*": "editor" } });
+    await updateUser(mia(), "ed", { roles: { "*": "editor" } });
     await removeUser(mia(), "ed");
     await clear();
     await removeUser(mia(), "ed");
@@ -213,5 +215,69 @@ describe("site", () => {
     rows = await activity();
     expect(rows).toEqual([expect.objectContaining({ action: "site.import", target_type: "site", target_id: null, label: null, user_id: "u_owner" })]);
     expect(detailOf(rows[0])).toEqual({ collections: 2, entries: 1, media: 0, users: dump.users.length, keys: dump.keys.length });
+  });
+});
+
+describe("a delegate's log", () => {
+  const delegate = (roles: RoleTable, id: string, name: string, canInvite = true): Ctx =>
+    ({ ...userCtx(roles, id, name, null, { canInvite }), key: testKey(`k_${name}`, "cli") });
+  const dee = (canInvite = true) => delegate({ news: "editor" }, "u_dee", "dee", canInvite);
+  const visitor = () => ({ ...createCtx(env, ORIGIN, "public"), from: { ip: "198.51.100.7", host: "cms.test" } });
+  const pairs = (items: { action: string; targetId: string | null }[]) => items.map((i) => [i.action, i.targetId]);
+
+  beforeEach(async () => {
+    await seedUser("u_dee", "dee", { news: "editor" }, { canInvite: true });
+    await createCollection(admin(), { name: "news", fields: [{ name: "title", type: "text" }] });
+    await clear();
+  });
+
+  it("a delegate sees their invitees' user and key rows, a key.reuse row included, without keyId or connection", async () => {
+    const { user: hana } = await addUser(dee(), { name: "hana", roles: { news: "editor" } });
+    const { invitation, info } = await createKey(dee(), "hana", { invitation: true });
+    await redeemInvitation(visitor(), invitation);
+    await expect(redeemInvitation(visitor(), invitation)).rejects.toMatchObject({ code: "conflict" });
+    const keys = (await listActivity(dee(), { action: "key." })).items;
+    expect(keys.map((i) => [i.action, i.targetId, i.keyId, i.connection])).toEqual([
+      ["key.reuse", info.id, null, null], ["key.redeem", info.id, null, null], ["key.create", info.id, null, null],
+    ]);
+    expect(pairs((await listActivity(dee(), { action: "user." })).items)).toEqual([["user.add", hana.id]]);
+    // The rows themselves hold the connection; only the delegate's view leaves it out.
+    expect((await activity()).find((r) => r.action === "key.create")).toMatchObject({ key_id: "k_dee", connection: "cli" });
+  });
+
+  it("a delegate sees no rows of users they did not invite, and none once canInvite is taken", async () => {
+    const { user: hana } = await addUser(dee(), { name: "hana", roles: { news: "editor" } });
+    const { user: ed } = await addUser(mia(), { name: "ed", roles: { news: "editor" } });
+    await createKey(admin(), ed.id);
+    await createKey(admin(), "dee");
+    await updateUser(mia(), "dee", { roles: { news: "editor", column: "reader" } });
+    const seen = await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee"), {});
+    expect(pairs(seen.items)).toEqual([["user.add", hana.id]]);
+    expect((await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee", false), {})).items).toEqual([]);
+    // Once an admin makes hana independent, her rows leave the view, past ones too.
+    await updateUser(admin(), "hana", { invitedBy: null });
+    expect((await listActivity(delegate({ news: "editor", column: "reader" }, "u_dee", "dee"), {})).items).toEqual([]);
+    // A manager's view (its reach binds nothing) still reads them.
+    expect((await listActivity(mia(), { target: hana.id })).items.map((i) => i.action)).toEqual(["user.update", "user.add"]);
+  });
+
+  it("a delegate without '*' (union) and with '*' (walk) both get the invitee rows", async () => {
+    await seedUser("u_wide", "wide", { "*": "contributor" }, { canInvite: true });
+    const wide = () => delegate({ "*": "contributor" }, "u_wide", "wide");
+    const { user: hana } = await addUser(dee(), { name: "hana", roles: { news: "editor" } });
+    const { info } = await createKey(dee(), "hana", { invitation: true });
+    const { user: kim } = await addUser(wide(), { name: "kim", roles: { news: "contributor" } });
+    const entry = await createEntry(admin(), "news", { data: { title: "a" } });
+    expect(pairs((await listActivity(dee(), {})).items)).toEqual([["entry.create", entry.id], ["key.create", info.id], ["user.add", hana.id]]);
+    expect(pairs((await listActivity(wide(), {})).items)).toEqual([["entry.create", entry.id], ["user.add", kim.id]]);
+    // A target filter and a page: the same rows.
+    expect(pairs((await listActivity(dee(), { target: hana.id })).items)).toEqual([["user.add", hana.id]]);
+    expect(pairs((await listActivity(wide(), { target: kim.id })).items)).toEqual([["user.add", kim.id]]);
+    const page = await listActivity(dee(), { limit: 2 });
+    expect(page).toMatchObject({ hasMore: true, nextOffset: 2 });
+    expect(pairs((await listActivity(dee(), { limit: 2, offset: 2 })).items)).toEqual([["user.add", hana.id]]);
+    // A collection filter finds no person or key rows.
+    expect(pairs((await listActivity(dee(), { collection: "news" })).items)).toEqual([["entry.create", entry.id]]);
+    expect(pairs((await listActivity(wide(), { collection: "news" })).items)).toEqual([["entry.create", entry.id]]);
   });
 });

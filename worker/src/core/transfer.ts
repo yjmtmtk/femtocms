@@ -5,24 +5,28 @@ import { forgetCollections, referencedCollections } from "./collections";
 import { refuseChildKey, requireAdmin, requireUnrestrictedKey } from "./access";
 import type { Ctx } from "./context";
 import { assertKnownKeys, FemtoError, invalid, type Issue } from "./errors";
-import { ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
+import { COLLECTION_NAME_RE, ENTRY_ID_RE, isObject, MEDIA_ID_RE, newId, SLUG_RE } from "./ids";
 import { checkKeyLabel, checkUserName } from "./key-format";
 import { formatLimit, parseLimits, type KeyLimit } from "./limits";
 import { keyLimitsProblem, mayManageKeysOf, withinCaller } from "./keys";
 import { NO_COLLECTION, PUBLIC_COLLECTION } from "./media-access";
 import { cleanFile, md5Hex, PRIVATE_SHAPE, r2Key } from "./media";
 import { mediaUrl } from "./present";
-import { OWNER_ID, USER_ROLES, type UserRole } from "./roles";
+import { canInviteProblem, checkedRoles, legacyTable, OWNER_ID, rolesJson, topRole, USER_ROLES, type RoleTable, type UserRole } from "./roles";
 import { syncIndexes } from "./sync-indexes";
 import type { CollectionInput, EntryRecord, FieldDef, MediaRecord, Status } from "./types";
 import { UNIQUE_EXPECTED, UNIQUE_MESSAGE, uniqueValues } from "./unique";
-import { assertScopeFitsRole, checkedCollections } from "./users";
 import { validateData, type ValidateResult } from "./validate";
 import { bumpPublicSeq } from "./webhook";
 import { parseWhere, type WhereRule } from "./where";
 
-/** `collections`: the user's scope, or null for the whole site (0.25.0 on; a file without it imports as null). */
-export interface ExportUser { id: string; name: string; role: UserRole; collections: string[] | null; createdAt: string; removedAt: string | null }
+/**
+ * `roles`: the user's role table (0.36.0 on; a file made before takes `role` and `collections` instead, mapped as the migration
+ * maps them). `invitedBy`: the delegate who invited the user, as stored (null after independence).
+ */
+export interface ExportUser {
+  id: string; name: string; roles: RoleTable; canInvite: boolean; invitedBy: string | null; createdAt: string; removedAt: string | null;
+}
 /**
  * A key without its plaintext: the hash cannot be reversed, but anyone importing the file makes the key valid on that site.
  * `expiresAt` and `limits` (as `5/minute`) are null for none (0.25.0 on; a file without them imports as null). Write
@@ -217,9 +221,8 @@ export async function exportData(ctx: Ctx): Promise<ExportData> {
       ...(formerSlugs.has(r.id as string) ? { formerSlugs: formerSlugs.get(r.id as string)! } : {}),
     })),
     users: (users.results as Row[]).map((r): ExportUser => ({
-      id: r.id as string, name: r.name as string, role: r.role as UserRole,
-      collections: r.collections === null ? null : (JSON.parse(r.collections as string) as string[]),
-      createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
+      id: r.id as string, name: r.name as string, roles: JSON.parse(r.roles as string) as RoleTable, canInvite: r.can_invite === 1,
+      invitedBy: r.invited_by as string | null, createdAt: r.created_at as string, removedAt: r.removed_at as string | null,
     })),
     keys: (keys.results as Row[]).map((r): ExportKey => ({
       id: r.id as string, userId: r.user_id as string, hash: r.hash as string, prefix: r.prefix as string, label: r.label as string | null,
@@ -278,7 +281,8 @@ interface PlannedEntry {
 interface PlannedMedia { index: number; record: MediaRecord & { createdBy: string | null; formUpload: boolean }; md5: string | null }
 interface PlannedFormerSlug { collectionId: string; slug: string; entryId: string }
 /** `collections` and `limits` as stored: JSON text, or null. */
-type PlannedUser = Omit<ExportUser, "collections"> & { collections: string | null };
+/** `roles` is the stored text (rolesJson), `canInvite` 0 or 1. */
+type PlannedUser = Omit<ExportUser, "roles" | "canInvite"> & { roles: string; canInvite: 0 | 1 };
 type PlannedKey = Omit<ExportKey, "limits" | "where"> & { limits: string | null; where: string | null };
 interface Plan {
   collections: PlannedCollection[]; entries: PlannedEntry[]; media: PlannedMedia[]; users: PlannedUser[]; keys: PlannedKey[];
@@ -293,6 +297,52 @@ const isTimestamp = (v: unknown): v is string => typeof v === "string" && v !== 
 /** Stored like every other write: UTC with milliseconds, so sorting and filtering compare like with like. Call after isTimestamp. */
 const iso = (v: string) => new Date(v).toISOString();
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+type Push = (path: string, message: string, expected?: string, received?: unknown) => void;
+type Collect = <T>(prefix: string, check: () => T) => { value: T } | null;
+
+const LEGACY_SCOPE_MAX = 100;
+
+/**
+ * A file user's role table (or null after recording its issues): `roles` as checkedRoles checks it (issues on
+ * `users[i].roles.<key>`), or, from a file made before 0.36.0, `role` and `collections` mapped as migration 0017 maps them
+ * (with the rules of that version: 1 to 100 names, a submitter has them, a manager or admin has none). Never both.
+ */
+function importedRoles(raw: Record<string, unknown>, p: string, push: Push, collect: Collect): RoleTable | null {
+  if (raw.roles !== undefined) {
+    if (raw.role !== undefined) {
+      push(`${p}.role`, "give roles, or role and collections from a file made before 0.36.0, not both", "roles", raw.role);
+      return null;
+    }
+    if (raw.collections !== undefined) {
+      push(`${p}.collections`, "give roles, or role and collections from a file made before 0.36.0, not both", "roles", raw.collections);
+      return null;
+    }
+    return collect(p, () => checkedRoles(raw.roles))?.value ?? null;
+  }
+  const role = raw.role as UserRole;
+  if (!USER_ROLES.includes(role)) {
+    push(`${p}.role`, "Invalid role", USER_ROLES.join(" | "), raw.role);
+    return null;
+  }
+  const scope = raw.collections ?? null;
+  if (scope === null) {
+    if (role === "submitter") push(`${p}.collections`, "a submitter needs the collections it may write to", `a list of 1 to ${LEGACY_SCOPE_MAX} collection names`, null);
+    return role === "submitter" ? null : legacyTable(role, null);
+  }
+  const names = Array.isArray(scope) ? scope : [];
+  if (!Array.isArray(scope) || names.length === 0 || names.length > LEGACY_SCOPE_MAX
+    || names.some((n) => typeof n !== "string" || !COLLECTION_NAME_RE.test(n))) {
+    push(`${p}.collections`, `collections must be null or a list of 1 to ${LEGACY_SCOPE_MAX} collection names`,
+      `null (the whole site) or a list of 1 to ${LEGACY_SCOPE_MAX} collection names`, scope);
+    return null;
+  }
+  if (role === "admin" || role === "manager") {
+    push(`${p}.collections`, `a${role === "admin" ? "n" : ""} ${role} cannot be limited to collections`, "null", scope);
+    return null;
+  }
+  return legacyTable(role, [...new Set(names as string[])]);
+}
 
 /**
  * Import works only into an empty site: no collections and no media, live or trashed. Entries need a collection, so
@@ -420,16 +470,18 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
 
   // --- users: upserted by id. A name (NOCASE) another id already holds on the target would fail the unique index.
   const [targetRows, openKeyRows] = await ctx.db.batch([
-    ctx.db.prepare("SELECT id, name, role FROM users"),
-    // Users of the target with an active key without limits: the file cannot make them submitters (as users set-role cannot).
+    ctx.db.prepare("SELECT id, name, roles FROM users"),
+    // Users of the target with an active key without limits: the file cannot make them submitters (as users update cannot).
     ctx.db.prepare("SELECT DISTINCT user_id FROM keys WHERE revoked_at IS NULL AND limits IS NULL"),
   ]);
-  const targetUsers = targetRows.results as { id: string; name: string; role: UserRole }[];
+  const targetUsers = targetRows.results as { id: string; name: string; roles: string }[];
   const targetIds = new Set(targetUsers.map((u) => u.id));
   const targetByName = new Map(targetUsers.map((u) => [foldName(u.name), u.id]));
   const unlimitedKeyHolders = new Set((openKeyRows.results as { user_id: string }[]).map((r) => r.user_id));
-  /** The role each user has after the import: the file's, else the target's. */
-  const roles = new Map(targetUsers.map((u) => [u.id, u.role]));
+  /** The table each user has after the import: the file's, else the target's. */
+  const roles = new Map(targetUsers.map((u) => [u.id, JSON.parse(u.roles) as RoleTable]));
+  /** `invitedBy` of each file user, checked once every file id is known. */
+  const invitedBys: { path: string; id: string; invitedBy: string }[] = [];
   const users: PlannedUser[] = [];
   const fileIds = new Set<string>();
   const fileNames = new Map<string, string>(); // folded name -> id
@@ -444,21 +496,30 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     else fileIds.add(id);
     const name = checkUserName(raw.name);
     if (!name.ok) push(`${p}.name`, name.message, "1 to 100 characters, no control characters, not starting with u_", raw.name);
-    const roleOk = USER_ROLES.includes(raw.role as UserRole);
-    if (!roleOk) push(`${p}.role`, "Invalid role", USER_ROLES.join(" | "), raw.role);
-    // A scope fits its role as in users add: a submitter has one, a manager or admin none. Names need not exist (yet).
-    const scope = collect(p, () => (raw.collections === undefined ? null : checkedCollections(raw.collections)));
-    if (scope && roleOk) collect(p, () => assertScopeFitsRole(raw.role as UserRole, scope.value));
-    if (raw.role === "submitter" && typeof id === "string" && id !== OWNER_ID && unlimitedKeyHolders.has(id)) {
-      push(`${p}.role`, `User "${id}" has an active key without write limits on this site, so it cannot become a submitter`,
-        "revoke that user's keys on this site first", raw.role);
+    const table = importedRoles(raw, p, push, collect);
+    if (raw.canInvite !== undefined && typeof raw.canInvite !== "boolean") push(`${p}.canInvite`, "canInvite must be true or false", "boolean", raw.canInvite);
+    const canInvite = raw.canInvite === true && id !== OWNER_ID;
+    if (canInvite && table) {
+      const problem = canInviteProblem(table);
+      if (problem !== null) push(`${p}.canInvite`, problem, "false", raw.canInvite);
+    }
+    const invitedBy = raw.invitedBy === undefined || raw.invitedBy === null || id === OWNER_ID ? null : raw.invitedBy;
+    if (invitedBy !== null && (typeof invitedBy !== "string" || invitedBy === "")) {
+      push(`${p}.invitedBy`, "invitedBy must be the id of another user in the file, or null", "user id | null", raw.invitedBy);
+    } else if (invitedBy !== null && canInvite) {
+      push(`${p}.canInvite`, "a user invited by a delegate cannot hold canInvite", "false", raw.canInvite);
+    } else if (invitedBy !== null && typeof id === "string") {
+      invitedBys.push({ path: `${p}.invitedBy`, id, invitedBy: invitedBy as string });
+    }
+    if (table && topRole(table) === "submitter" && typeof id === "string" && id !== OWNER_ID && unlimitedKeyHolders.has(id)) {
+      push(`${p}.${raw.roles !== undefined ? "roles" : "role"}`, `User "${id}" has an active key without write limits on this site, so it cannot become a submitter`,
+        "revoke that user's keys on this site first");
     }
     if (!isTimestamp(raw.createdAt)) push(`${p}.createdAt`, "A date-time in ISO 8601 format is required", "ISO 8601 datetime string", raw.createdAt);
     if (raw.removedAt !== null && raw.removedAt !== undefined && !isTimestamp(raw.removedAt)) {
       push(`${p}.removedAt`, "A date-time in ISO 8601 format, or null, is required", "ISO 8601 datetime string | null", raw.removedAt);
     }
-    if (issues.length > before || typeof id !== "string" || !name.ok || !scope) return;
-    const collections = scope.value === null ? null : JSON.stringify(scope.value);
+    if (issues.length > before || typeof id !== "string" || !name.ok || !table) return;
     const folded = foldName(name.name);
     const clash = targetByName.get(folded);
     const other = fileNames.get(folded);
@@ -469,13 +530,20 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     } else {
       fileNames.set(folded, id);
     }
-    // The owner is always an admin with no scope and never removed, whatever the file says.
-    const user: PlannedUser = id === OWNER_ID
-      ? { id, name: name.name, role: "admin", collections: null, createdAt: iso(raw.createdAt as string), removedAt: null }
-      : { id, name: name.name, role: raw.role as UserRole, collections, createdAt: iso(raw.createdAt as string), removedAt: raw.removedAt ? iso(raw.removedAt as string) : null };
-    users.push(user);
-    roles.set(id, user.role);
+    // The owner is always {"*": "admin"}, without canInvite or invitedBy, and never removed, whatever the file says.
+    const owner = id === OWNER_ID;
+    const stored: RoleTable = owner ? { "*": "admin" } : table;
+    users.push({
+      id, name: name.name, roles: rolesJson(stored), canInvite: canInvite ? 1 : 0, invitedBy: invitedBy as string | null,
+      createdAt: iso(raw.createdAt as string), removedAt: owner || !raw.removedAt ? null : iso(raw.removedAt as string),
+    });
+    roles.set(id, stored);
   });
+  for (const { path, id, invitedBy } of invitedBys) {
+    if (invitedBy === id || !fileIds.has(invitedBy)) {
+      push(path, invitedBy === id ? "A user cannot be invited by themselves" : `User "${invitedBy}" is not in the file`, "the id of another user in the file", invitedBy);
+    }
+  }
 
   // --- keys: INSERT OR IGNORE, so a key never changes owner; each needs a user from the file or the target
   const keys: PlannedKey[] = [];
@@ -512,7 +580,7 @@ async function planImport(ctx: Ctx, data: unknown): Promise<Plan> {
     const limits = collect(p, () => parseLimits(raw.limits));
     if (limits && typeof raw.userId === "string") {
       // As keys create: the owner's keys have no limits, and a submitter's active key has some (the defaults are not filled in).
-      const problem = keyLimitsProblem({ id: raw.userId, role: roles.get(raw.userId) }, limits.value);
+      const problem = keyLimitsProblem({ id: raw.userId, roles: roles.get(raw.userId) }, limits.value);
       if (problem === "owner") {
         push(`${p}.limits`, "The owner's keys cannot have write limits", "null", raw.limits);
       } else if (problem === "submitter" && !raw.revokedAt) {
@@ -804,12 +872,14 @@ export async function importData(ctx: Ctx, input: Record<string, unknown>): Prom
 async function writeImport(ctx: Ctx, plan: Plan): Promise<{ collections: number; entries: number; media: number }> {
   const now = ctx.now().toISOString();
   const statements: D1PreparedStatement[] = [
-    // Users before keys (foreign key). An existing id keeps its created_at; name, role, scope and removed_at come from the file.
+    // Users before keys (foreign key). An existing id keeps its created_at; the rest comes from the file (invited_by names a
+    // user of the file, checked in the plan).
     ...insertChunks(
       ctx,
-      "INSERT INTO users (id, name, role, collections, created_at, removed_at) " +
-        `SELECT ${J("id")}, ${J("name")}, ${J("role")}, ${J("collections")}, ${J("createdAt")}, ${J("removedAt")} FROM json_each(?) WHERE true ` +
-        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role, collections = excluded.collections, removed_at = excluded.removed_at",
+      "INSERT INTO users (id, name, roles, can_invite, invited_by, created_at, removed_at) " +
+        `SELECT ${J("id")}, ${J("name")}, ${J("roles")}, ${J("canInvite")}, ${J("invitedBy")}, ${J("createdAt")}, ${J("removedAt")} FROM json_each(?) WHERE true ` +
+        "ON CONFLICT(id) DO UPDATE SET name = excluded.name, roles = excluded.roles, can_invite = excluded.can_invite, " +
+        "invited_by = excluded.invited_by, removed_at = excluded.removed_at",
       plan.users.map((u) => ({ ...u })),
     ),
     ...insertChunks(

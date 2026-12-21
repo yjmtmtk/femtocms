@@ -135,14 +135,14 @@ export const looksLikeUserId = (ref: string): boolean => ref === OWNER_ID || /^u
  */
 export function noSuchUserHint(ref: string, removedName: string | null): string {
   const name = removedName !== null ? cliArg(removedName) : looksLikeUserId(ref) ? "<name>" : cliArg(ref);
-  return name === "<name>" ? "Run users add <name> --role <role> first." : `Run users add ${name} --role ... first.`;
+  return name === "<name>" ? "Run users add <name> --roles <table> first." : `Run users add ${name} --roles ... first.`;
 }
 
 const sqlString = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
 /**
  * One line of SQL for `cf d1 raw --sql` that registers `plainKey` as a key of the owner. The plaintext key never appears in it.
- * The owner is found by id only: it is inserted (named "owner", role admin) when absent, and an existing owner keeps its name.
+ * The owner is found by id only: it is inserted (named "owner", roles {"*":"admin"}) when absent, and an existing owner keeps its name.
  * A plain INSERT, so another user already named "owner" makes it fail (UNIQUE) instead of picking another name.
  * The key is INSERT OR IGNORE: keys.hash is UNIQUE, so registering the same key again is a no-op.
  */
@@ -152,7 +152,7 @@ export async function bootstrapSql(plainKey: string, nowIso: string): Promise<st
   const owner = sqlString(OWNER_ID);
   const now = sqlString(nowIso);
   return (
-    `INSERT INTO users (id, name, role, created_at) SELECT ${owner}, 'owner', 'admin', ${now} ` +
+    `INSERT INTO users (id, name, roles, created_at) SELECT ${owner}, 'owner', '{"*":"admin"}', ${now} ` +
     `WHERE NOT EXISTS (SELECT 1 FROM users WHERE id = ${owner}); ` +
     "INSERT OR IGNORE INTO keys (id, user_id, hash, prefix, created_at) VALUES (" +
     [sqlString(newId("k")), owner, sqlString(await hashKey(plainKey)), sqlString(plainKey.slice(0, KEY_PREFIX_LENGTH)), now].join(", ") +

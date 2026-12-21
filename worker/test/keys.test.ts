@@ -63,7 +63,7 @@ describe("createKey / listKeys / revokeKey", () => {
     expect(info).toEqual({
       id: expect.stringMatching(/^k_[0-9a-z]{12}$/), user: { id: user.id, name: "hana" }, prefix: key.slice(0, 16),
       createdAt: expect.any(String), lastUsedAt: null, revokedAt: null, label: null, parentKeyId: null, clientId: null,
-      expiresAt: null, expired: false, limits: null, usage: null, where: null, refusedAt: null, invitation: null,
+      expiresAt: null, expired: false, limits: null, usage: null, where: null, refusedAt: null, invitation: null, roles: null,
     });
     const row = await dbKey(info.id);
     expect(row).toMatchObject({ user_id: user.id, hash: await hashKey(key), prefix: key.slice(0, 16) });

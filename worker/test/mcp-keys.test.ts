@@ -33,7 +33,7 @@ describe("the four key tools", () => {
       expect(Object.keys(props("list_keys"))).toEqual([]);
       expect(Object.keys(props("revoke_key")).sort()).toEqual(["id", "message"]);
       expect(Object.keys(props("rotate_key")).sort()).toEqual(["message", "revokeChildren"]);
-      expect(Object.keys(props("create_child_key")).sort()).toEqual(["expiresAt", "label", "message", "where"]);
+      expect(Object.keys(props("create_child_key")).sort()).toEqual(["expiresAt", "label", "message", "roles", "where"]);
       expect((tool("create_child_key").inputSchema as { required?: string[] }).required).toEqual(["label"]);
       expect(tool("list_keys").annotations?.readOnlyHint, role).toBe(true);
       expect(tool("revoke_key").annotations?.destructiveHint, role).toBe(true);

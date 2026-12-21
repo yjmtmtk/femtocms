@@ -183,6 +183,8 @@ const whereRule = z.strictObject({ ip: z.array(z.string()).optional(), host: z.a
 // No tool over MCP gives the submitter role (a submitter's key is a public form key, set up with the CLI or the HTTP API).
 /** A role table as the people tools take it: no tool gives submitter (the CLI or the HTTP API does). */
 const roleTable = z.record(z.string(), z.enum(["admin", "manager", "editor", "contributor", "reader", "visitor"]));
+/** A child key's own table, as create_child_key takes it: the core checks its shape and that it is no wider than the caller's. */
+const childRoleTable = z.record(z.string(), z.enum(["reader", "contributor", "editor", "visitor"]));
 /** How far the people tools reach for a manager and a child key; the same text for a root and a child key of one role. */
 const CHILD_REACH = "A manager, or any session that holds a child key (one connected through a sign-in page does),";
 
@@ -859,6 +861,9 @@ function registerKeyTools(server: McpServer, ctx: Ctx): void {
       ),
       where: whereRule.optional().describe(
         "Where the child key may be used from, inside your key's rule: { ip: [...], host: [...] } (each optional). Leave out to follow your key's rule alone.",
+      ),
+      roles: childRoleTable.optional().describe(
+        "Fewer rights for the child key, such as {\"*\": \"reader\"} or {\"news\": \"contributor\"}: a table of reader, contributor, editor and visitor, never wider than your roles. A later change to your roles narrows the child too. Leave out for your own rights.",
       ),
     },
     annotations: WRITE,

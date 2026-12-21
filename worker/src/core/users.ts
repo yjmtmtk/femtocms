@@ -8,7 +8,7 @@ import { checkUserName, cliArg } from "./key-format";
 import { restrictedNames } from "./role-table";
 import {
   OWNER_ID, canInviteProblem, canManagePeople, checkedRoles, expandTable, inManagerReach, rolesJson, topRole, widerKeys, type Role,
-  type RoleTable, type UserRole,
+  type RoleTable, type UserRole, type Wider,
 } from "./roles";
 
 /**
@@ -146,6 +146,10 @@ export function assertInReach(
 /** How a refusal names a role: no role in a collection reads as visitor, the table's word for it. */
 const shownRole = (role: Role): string => (role === "public" ? "visitor" : role);
 
+/** The keys where a table is wider than the caller's, as a refusal names them: `payroll (reader; you are visitor)`. */
+export const widerList = (wider: readonly Wider[]): string =>
+  wider.map((w) => `${w.key} (${shownRole(w.invitee)}; you are ${shownRole(w.delegate)})`).join(", ");
+
 /**
  * A manager gives only tables within the manager reach; an admin on a child key too. A delegate gives only reader,
  * contributor, editor and visitor entries with at least one contributor or editor, never wider than their own table
@@ -163,9 +167,8 @@ export function assertGrantable(ctx: Ctx, table: RoleTable): void {
     }
     const wider = widerKeys(expandTable(table, ctx.user!.restricted), ctx.user!.roles);
     if (wider.length === 0) return;
-    const where = wider.map((w) => `${w.key} (${shownRole(w.invitee)}; you are ${shownRole(w.delegate)})`).join(", ");
     throw new FemtoError("forbidden", "A user you invite gets no more than you have", {
-      hint: `Wider than yours in: ${where}. Give a lower role there, or ask a manager or admin.`,
+      hint: `Wider than yours in: ${widerList(wider)}. Give a lower role there, or ask a manager or admin.`,
     });
   }
   const reachable = inManagerReach({ id: "", roles: table });

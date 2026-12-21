@@ -48,6 +48,16 @@ describe("HTTP bodies refuse unknown properties", () => {
     expect(await count(`SELECT COUNT(*) AS n FROM users WHERE name = 'hana' AND roles = '{"*":"editor"}'`)).toBe(1);
   });
 
+  it("POST /api/users/:user/keys with roles is refused with a hint that names child keys; another unknown key gets none", async () => {
+    await userKey("editor", "hana");
+    const before = await count("SELECT COUNT(*) AS n FROM keys");
+    const hint = "roles narrow only a child key (keys create --child --roles); a user's table is set with users update.";
+    expect((await unknown(await api("POST", "/api/users/hana/keys", { roles: { "*": "reader" } }), "roles")).hint).toBe(hint);
+    expect((await unknown(await api("POST", "/api/users/hana/keys", { invitation: true, roles: { "*": "editor" } }), "roles")).hint).toBe(hint);
+    expect((await unknown(await api("POST", "/api/users/hana/keys", { lable: "x" }), "lable")).hint).not.toBe(hint);
+    expect(await count("SELECT COUNT(*) AS n FROM keys")).toBe(before);
+  });
+
   it("POST /api/media JSON: an unknown key, new in the body, both url and base64, and base64 without filename", async () => {
     await unknown(await api("POST", "/api/media", { base64: b64(), filename: "a.png", mimetype: "image/png" }), "mimetype");
     const isNew = await unknown(await api("POST", "/api/media", { base64: b64(), filename: "a.png", new: true }), "new");

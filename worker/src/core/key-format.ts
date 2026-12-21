@@ -13,6 +13,8 @@ export const KEY_RE = /^fcms_[0-9a-zA-Z]{32}$/;
 export const TICKET_RE = /^fcmsi_[0-9a-zA-Z]{32}$/;
 /** How long an unused ticket lasts (or until its key's own expiry, when that is sooner). */
 export const INVITATION_DAYS = 7;
+/** The answer to `roles` on any key creation but a child key's (the HTTP API refuses it as an unknown property; the CLI before sending). */
+export const KEY_ROLES_HINT = "roles narrow only a child key (keys create --child --roles); a user's table is set with users update.";
 
 const CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 // 248 = 62 * 4: rejecting bytes >= 248 keeps the modulo unbiased.

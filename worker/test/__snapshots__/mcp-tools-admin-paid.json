@@ -1617,6 +1617,22 @@
           },
           "additionalProperties": false
         },
+        "roles": {
+          "description": "Fewer rights for the child key, such as {\"*\": \"reader\"} or {\"news\": \"contributor\"}: a table of reader, contributor, editor and visitor, never wider than your roles. A later change to your roles narrows the child too. Leave out for your own rights.",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "enum": [
+              "reader",
+              "contributor",
+              "editor",
+              "visitor"
+            ]
+          }
+        },
         "message": {
           "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",
           "type": "string"

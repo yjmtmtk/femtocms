@@ -1542,7 +1542,7 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+where\s+refused\s+state$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+roles\s+where\s+refused\s+state$/);
     expect(lines[1]).toMatch(/^k_1\s+owner\s+claude-code\s+fcms_AbCdEfGhIjK\s+/);
     expect(lines[2]).toMatch(/^k_2\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+/);
   });
@@ -1573,9 +1573,9 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+where\s+refused\s+state$/);
-    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+-\s+-\s+-\s+-\s+active$/);
-    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+-\s+-\s+-\s+-\s+revoked$/);
+    expect(lines[0]).toMatch(/^id\s+user\s+label\s+prefix\s+via\s+created\s+last used\s+expires\s+limits\s+roles\s+where\s+refused\s+state$/);
+    expect(lines[1]).toMatch(/^k_1\s+owner\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+2026-12-02T00:00:00.000Z\s+-\s+-\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/^k_2\s+hanako\s+-\s+fcms_AbCdEfGhIjK\s+-\s+2026-12-01T00:00:00.000Z\s+-\s+-\s+-\s+-\s+-\s+-\s+revoked$/);
     await run("keys", "list", "hanako");
     expect(r.calls[1]!.search).toBe("?user=hanako");
   });
@@ -1610,9 +1610,9 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+-\s+-\s+active$/);
-    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+-\s+-\s+active$/);
-    expect(lines[3]).toMatch(/\s-\s+-\s+-\s+-\s+active$/);
+    expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+-\s+-\s+-\s+active$/);
+    expect(lines[3]).toMatch(/\s-\s+-\s+-\s+-\s+-\s+active$/);
   });
 
   it("keys create --ip and --host send where (repeatable); without them where is not sent", async () => {
@@ -1724,7 +1724,7 @@ describe("commander wiring", () => {
     vi.stubGlobal("fetch", r.fetchImpl);
     await run("keys", "list");
     const lines = out.join("").split("\n");
-    expect(lines[0]).toMatch(/limits\s+where\s+refused\s+state$/);
+    expect(lines[0]).toMatch(/limits\s+roles\s+where\s+refused\s+state$/);
     expect(lines[1]).toMatch(/\s-\s+-\s+-\s+active$/);
     expect(lines[2]).toMatch(/\s-\s+ip 203\.0\.113\.0\/24\s+2026-12-19T10:00:00\.000Z\s+active$/);
     expect(lines[3]).toMatch(/\s-\s+ip 203\.0\.113\.0\/24 \+2; host a\.example\.com \+1\s+-\s+active$/);
@@ -1765,6 +1765,20 @@ describe("commander wiring", () => {
       await run("--json", "keys", "create", "--child", "--label", "blog");
       expect(r.calls[0]!.json).toEqual({ label: "blog" });
       expect(JSON.parse(out.join(""))).toEqual({ key: CHILD, info: childInfo });
+    });
+
+    it("--roles sends the table in the users add short form; without --child it is refused before any request", async () => {
+      const r = serve();
+      vi.stubGlobal("fetch", r.fetchImpl);
+      await run("keys", "create", "--child", "--label", "report", "--roles", "reader");
+      expect(r.calls[0]!.json).toEqual({ label: "report", roles: { "*": "reader" } });
+      await run("keys", "create", "--child", "--label", "report", "--roles", "reader,expenses=contributor");
+      expect(r.calls[1]!.json).toEqual({ label: "report", roles: { "*": "reader", expenses: "contributor" } });
+      const hint = "roles narrow only a child key (keys create --child --roles); a user's table is set with users update.";
+      await fails(["sato", "--roles", "reader"], hint);
+      await fails(["sato", "--invite", "--roles", "reader"], hint);
+      await fails(["--child", "--label", "x", "--roles", "reader,editor"], '--roles: give at most one bare role (it stands for "*")');
+      await expect(keysCreate(r.client, "sato", { roles: "reader" })).rejects.toThrow(hint);
     });
 
     it("a duration becomes a time", async () => {
@@ -1833,6 +1847,27 @@ describe("commander wiring", () => {
     expect(lines[6]).toMatch(/\sip 203\.0\.113\.0\/24 \+1 \+parent\s+-\s+active$/);
     expect(lines[7]).toMatch(/\s\(parent\)\s+-\s+active$/);
     expect(lines[8]).toMatch(/\shost a\.example\.com\s+-\s+active$/);
+  });
+
+  it("keys list shows a child key's own table in roles, - for none", async () => {
+    const base = { user: { id: "u_1", name: "hana" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null, where: null, refusedAt: null };
+    const r = recorder({
+      "GET /api/keys": {
+        items: [
+          { ...base, id: "k_1", roles: null },
+          { ...base, id: "k_2", parentKeyId: "k_1", roles: { "*": "reader" } },
+          { ...base, id: "k_3", parentKeyId: "k_1", roles: { "*": "reader", payroll: "visitor", expenses: "contributor" } },
+          { ...base, id: "k_4" },
+        ],
+      },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/\s-\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/\s-\s+reader\s+\(parent\)\s+-\s+active$/);
+    expect(lines[3]).toMatch(/\s-\s+reader,expenses=contributor,payroll=visitor\s+\(parent\)\s+-\s+active$/);
+    expect(lines[4]).toMatch(/\s-\s+-\s+-\s+-\s+active$/);
   });
 
   it("keys list and keys revoke help texts", () => {

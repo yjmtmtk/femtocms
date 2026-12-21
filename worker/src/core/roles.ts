@@ -6,12 +6,6 @@ import { COLLECTION_NAME_RE, isObject } from "./ids";
 export type UserRole = "admin" | "manager" | "editor" | "contributor" | "reader" | "submitter";
 export const USER_ROLES: readonly UserRole[] = ["admin", "manager", "editor", "contributor", "reader", "submitter"];
 
-/** The roles that can be limited to some collections (users.collections since schema 12): never an admin or a manager. */
-export const SCOPED_ROLES: readonly UserRole[] = ["editor", "contributor", "reader", "submitter"];
-
-/** The roles a manager may act on and give: a manager never reaches an admin or a reader. */
-export const MANAGER_ROLES: readonly UserRole[] = ["manager", "editor", "contributor"];
-
 /** A caller's role: a user's role, or "public" without a key. */
 export type Role = UserRole | "public";
 
@@ -40,9 +34,9 @@ export function canManagePeople(role: Role): boolean {
   return role === "admin" || role === "manager";
 }
 
-/** Whether `actor` may act on a user whose role is `target`, or give that role: an admin any role, a manager only MANAGER_ROLES. */
+/** Whether `actor` may act on a user whose role is `target`, or give that role: an admin any role, a manager only manager, editor and contributor. */
 export function canManageRole(actor: Role, target: UserRole): boolean {
-  return actor === "admin" || (actor === "manager" && MANAGER_ROLES.includes(target));
+  return actor === "admin" || (actor === "manager" && (target === "manager" || target === "editor" || target === "contributor"));
 }
 
 // ---- Role tables (0.36.0): one table per user, a role per collection plus "*" for every other collection. ----

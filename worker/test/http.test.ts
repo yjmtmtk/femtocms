@@ -12,6 +12,7 @@ import { errorResponse } from "../src/http/errors";
 import { fixtures } from "./fixtures/images";
 import { paidFetch } from "./fixtures/plan";
 import { userKey } from "./fixtures/users";
+import { ROLES_MOVED_HINT } from "../src/core/roles";
 import { pinClock } from "./fixtures/clock";
 import { OWNER_KEY as K, api, json, withOwner } from "./fixtures/http";
 
@@ -520,11 +521,11 @@ describe("me, users and keys", () => {
     expect(res.status).toBe(200);
     const limits = { plan: "free", caps: { list: 100, batch: 25 } };
     const me = await json(res);
-    expect(me).toEqual({ user: { id: "u_owner", name: "owner", role: "admin" }, ...limits });
+    expect(me).toEqual({ user: { id: "u_owner", name: "owner", roles: { "*": "admin" }, canInvite: false, role: "admin" }, ...limits });
     expect("limits" in me).toBe(false);
     for (const role of roles) {
       expect(await json(await api("GET", "/api/me", { key: await keyOf(role) }))).toEqual({
-        user: { id: `u_${role}-user`, name: `${role}-user`, role }, ...limits,
+        user: { id: `u_${role}-user`, name: `${role}-user`, roles: { "*": role }, canInvite: false, role }, ...limits,
       });
     }
     const anonymous = await api("GET", "/api/me");
@@ -534,12 +535,12 @@ describe("me, users and keys", () => {
   });
 
   it("every /api/users route and creating keys needs a manager or admin: editor, contributor and reader get 403, no key gets 401 (listing and revoking keys is also their own: see own-keys.test.ts)", async () => {
-    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } }));
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "editor" } } }));
     const { info } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));
     const calls: [string, string, unknown?][] = [
       ["GET", "/api/users"],
-      ["POST", "/api/users", { name: "Jiro", role: "reader" }],
-      ["PATCH", `/api/users/${user.id}`, { role: "reader" }],
+      ["POST", "/api/users", { name: "Jiro", roles: { "*": "reader" } }],
+      ["PATCH", `/api/users/${user.id}`, { roles: { "*": "reader" } }],
       ["DELETE", `/api/users/${user.id}`],
       ["POST", `/api/users/${user.id}/keys`, {}],
     ];
@@ -558,27 +559,27 @@ describe("me, users and keys", () => {
     }
     // Nothing above changed anything.
     expect(await json(await api("GET", "/api/users", { key: K }))).toMatchObject({
-      items: expect.arrayContaining([expect.objectContaining({ id: user.id, role: "editor", removedAt: null })]),
+      items: expect.arrayContaining([expect.objectContaining({ id: user.id, roles: { "*": "editor" }, removedAt: null })]),
     });
     expect((await json(await api("GET", "/api/keys", { key: K }))).items.find((k: { id: string }) => k.id === info.id).revokedAt).toBeNull();
   });
 
-  it("POST and PATCH /api/users take collections: a submitter needs them, a manager cannot have them", async () => {
-    const bad = await api("POST", "/api/users", { key: K, body: { name: "form", role: "submitter" } });
+  it("POST and PATCH /api/users take roles: a submitter table names its collections, a manager table has no other entry", async () => {
+    const bad = await api("POST", "/api/users", { key: K, body: { name: "form", roles: { "*": "submitter" } } });
     expect(bad.status).toBe(422);
-    expect((await json(bad)).error.issues).toEqual([expect.objectContaining({ path: "collections" })]);
-    const added = await api("POST", "/api/users", { key: K, body: { name: "form", role: "submitter", collections: ["inquiries"] } });
+    expect((await json(bad)).error.issues).toEqual([expect.objectContaining({ path: "roles.*" })]);
+    const added = await api("POST", "/api/users", { key: K, body: { name: "form", roles: { inquiries: "submitter" } } });
     expect(added.status).toBe(201);
-    expect((await json(added)).user).toMatchObject({ name: "form", role: "submitter", collections: ["inquiries"] });
-    const patched = await api("PATCH", "/api/users/form", { key: K, body: { collections: ["inquiries", "orders"] } });
+    expect((await json(added)).user).toMatchObject({ name: "form", roles: { inquiries: "submitter" } });
+    const patched = await api("PATCH", "/api/users/form", { key: K, body: { roles: { inquiries: "submitter", orders: "submitter" } } });
     expect(patched.status).toBe(200);
-    expect((await json(patched)).user.collections).toEqual(["inquiries", "orders"]);
+    expect((await json(patched)).user.roles).toEqual({ inquiries: "submitter", orders: "submitter" });
     const key = await api("POST", "/api/users/form/keys", { key: K });
     expect((await json(key)).info.limits).not.toBeNull();
-    const refused = await api("PATCH", "/api/users/form", { key: K, body: { role: "editor" } });
+    const refused = await api("PATCH", "/api/users/form", { key: K, body: { roles: { "*": "editor" } } });
     expect(refused.status).toBe(409);
-    expect((await json(refused)).error.hint).toBe("Revoke its keys first (keys revoke), then change the role.");
-    const manager = await api("POST", "/api/users", { key: K, body: { name: "boss", role: "manager", collections: ["news"] } });
+    expect((await json(refused)).error.hint).toBe("Revoke its keys first (keys revoke), then change the roles.");
+    const manager = await api("POST", "/api/users", { key: K, body: { name: "boss", roles: { "*": "manager", news: "editor" } } });
     expect(manager.status).toBe(422);
     const mia = await userKey("manager", "mia");
     const reach = await api("PATCH", "/api/users/form", { key: mia, body: { name: "x" } });
@@ -586,12 +587,27 @@ describe("me, users and keys", () => {
     expect((await json(reach)).error.message).toBe("A manager cannot change a submitter");
   });
 
+  it("role and collections in a user body are refused with the 0.36.0 hint", async () => {
+    await api("POST", "/api/users", { key: K, body: { name: "a2", roles: { "*": "editor" } } });
+    for (const [method, path, body, field] of [
+      ["POST", "/api/users", { name: "a", role: "editor" }, "role"],
+      ["PATCH", "/api/users/a2", { collections: ["news"] }, "collections"],
+    ] as const) {
+      const res = await api(method, path, { key: K, body });
+      expect(res.status, `${method} ${path}`).toBe(422);
+      const { error } = await json(res);
+      expect(error.issues.map((i: { path: string }) => i.path)).toEqual([field]);
+      expect(error.hint).toBe(ROLES_MOVED_HINT);
+    }
+    expect((await json(await api("GET", "/api/users", { key: K }))).items.map((u: { name: string }) => u.name).sort()).toEqual(["a2", "owner"]);
+  });
+
   it("a manager key manages people over HTTP", async () => {
     const mia = await userKey("manager", "mia");
-    const added = await api("POST", "/api/users", { key: mia, body: { name: "ed", role: "editor" } });
+    const added = await api("POST", "/api/users", { key: mia, body: { name: "ed", roles: { "*": "editor" } } });
     expect(added.status).toBe(201);
     const ed = (await json(added)).user;
-    const admin = await api("POST", "/api/users", { key: mia, body: { name: "x", role: "admin" } });
+    const admin = await api("POST", "/api/users", { key: mia, body: { name: "x", roles: { "*": "admin" } } });
     expect(admin.status).toBe(403);
     expect((await json(admin)).error).toMatchObject({ code: "forbidden", message: "A manager cannot give the admin role" });
     const rename = await api("PATCH", "/api/users/owner", { key: mia, body: { name: "x" } });
@@ -607,28 +623,31 @@ describe("me, users and keys", () => {
     const users = (await json(await api("GET", "/api/users", { key: mia }))).items as { id: string; name: string }[];
     expect(users.map((u) => u.name)).toEqual(expect.arrayContaining(["owner", "mia", "ed"]));
     expect(users.find((u) => u.id === "u_owner")).toMatchObject({ name: "owner", removedAt: null });
-    expect(users.find((u) => u.id === ed.id)).toMatchObject({ role: "editor" });
+    expect(users.find((u) => u.id === ed.id)).toMatchObject({ roles: { "*": "editor" } });
   });
 
   it("POST /api/users returns { user, restored }; a removed name is revived and an active name is a conflict", async () => {
-    const created = await api("POST", "/api/users", { key: K, body: { name: "  Hana ", role: "contributor" } });
+    const created = await api("POST", "/api/users", { key: K, body: { name: "  Hana ", roles: { "*": "contributor" } } });
     expect(created.status).toBe(201);
     const first = await json(created);
     expect(first).toEqual({
-      user: { id: expect.stringMatching(/^u_[0-9a-z]{12}$/), name: "Hana", role: "contributor", collections: null, createdAt: expect.any(String), removedAt: null },
+      user: {
+        id: expect.stringMatching(/^u_[0-9a-z]{12}$/), name: "Hana", roles: { "*": "contributor" }, canInvite: false, invitedBy: null,
+        createdAt: expect.any(String), removedAt: null,
+      },
       restored: false,
     });
 
-    const clash = await api("POST", "/api/users", { key: K, body: { name: "HANA", role: "editor" } });
+    const clash = await api("POST", "/api/users", { key: K, body: { name: "HANA", roles: { "*": "editor" } } });
     expect(clash.status).toBe(409);
-    expect((await json(clash)).error).toMatchObject({ code: "conflict", hint: expect.stringContaining("users set-role Hana") });
+    expect((await json(clash)).error).toMatchObject({ code: "conflict", hint: expect.stringContaining("users update Hana --roles <table>") });
 
     expect((await api("DELETE", `/api/users/${first.user.id}`, { key: K })).status).toBe(200);
-    const revived = await api("POST", "/api/users", { key: K, body: { name: "hana", role: "editor" } });
+    const revived = await api("POST", "/api/users", { key: K, body: { name: "hana", roles: { "*": "editor" } } });
     expect(revived.status).toBe(200);
-    expect(await json(revived)).toMatchObject({ user: { id: first.user.id, role: "editor", removedAt: null }, restored: true });
+    expect(await json(revived)).toMatchObject({ user: { id: first.user.id, roles: { "*": "editor" }, removedAt: null }, restored: true });
 
-    for (const body of [{ role: "editor" }, { name: "x" }, { name: "x", role: "boss" }, { name: " ", role: "reader" }, { name: "x", role: "member" }]) {
+    for (const body of [{ roles: { "*": "editor" } }, { name: "x" }, { name: "x", roles: { "*": "boss" } }, { name: " ", roles: { "*": "reader" } }, { name: "x", roles: { "*": "member" } }]) {
       const res = await api("POST", "/api/users", { key: K, body });
       expect(res.status, JSON.stringify(body)).toBe(422);
       expect((await json(res)).error.code).toBe("validation_failed");
@@ -636,8 +655,8 @@ describe("me, users and keys", () => {
   });
 
   it("GET /api/users lists newest first with removed users included", async () => {
-    const a = (await json(await api("POST", "/api/users", { key: K, body: { name: "Aki", role: "reader" } }))).user;
-    const b = (await json(await api("POST", "/api/users", { key: K, body: { name: "Ben", role: "editor" } }))).user;
+    const a = (await json(await api("POST", "/api/users", { key: K, body: { name: "Aki", roles: { "*": "reader" } } }))).user;
+    const b = (await json(await api("POST", "/api/users", { key: K, body: { name: "Ben", roles: { "*": "editor" } } }))).user;
     await api("DELETE", `/api/users/${a.id}`, { key: K });
     const { items } = await json(await api("GET", "/api/users", { key: K }));
     expect(items.map((u: { id: string }) => u.id)).toEqual([b.id, a.id, "u_owner"]);
@@ -645,16 +664,16 @@ describe("me, users and keys", () => {
   });
 
   it("PATCH /api/users/Hana finds hana; the owner's role cannot change; DELETE is idempotent and the owner stays", async () => {
-    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "hana", role: "contributor" } }));
-    const byName = await api("PATCH", "/api/users/Hana", { key: K, body: { role: "editor" } });
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "hana", roles: { "*": "contributor" } } }));
+    const byName = await api("PATCH", "/api/users/Hana", { key: K, body: { roles: { "*": "editor" } } });
     expect(byName.status).toBe(200);
-    expect(await json(byName)).toEqual({ user: { ...user, role: "editor" } });
-    expect(await json(await api("PATCH", `/api/users/${user.id}`, { key: K, body: { name: "Hanako" } }))).toMatchObject({ user: { name: "Hanako", role: "editor" } });
+    expect(await json(byName)).toEqual({ user: { ...user, roles: { "*": "editor" } } });
+    expect(await json(await api("PATCH", `/api/users/${user.id}`, { key: K, body: { name: "Hanako" } }))).toMatchObject({ user: { name: "Hanako", roles: { "*": "editor" } } });
     expect((await api("PATCH", "/api/users/Hanako", { key: K, body: {} })).status).toBe(400);
     expect((await api("PATCH", "/api/users/Hanako", { key: K, body: { name: "OWNER" } })).status).toBe(409);
-    expect((await api("PATCH", "/api/users/nobody", { key: K, body: { role: "reader" } })).status).toBe(404);
+    expect((await api("PATCH", "/api/users/nobody", { key: K, body: { roles: { "*": "reader" } } })).status).toBe(404);
 
-    expect((await api("PATCH", "/api/users/u_owner", { key: K, body: { role: "reader" } })).status).toBe(409);
+    expect((await api("PATCH", "/api/users/u_owner", { key: K, body: { roles: { "*": "reader" } } })).status).toBe(409);
     const removeOwner = await api("DELETE", "/api/users/owner", { key: K });
     expect(removeOwner.status).toBe(409);
     expect((await json(removeOwner)).error.code).toBe("conflict");
@@ -668,7 +687,7 @@ describe("me, users and keys", () => {
   });
 
   it("a removed user's key gets 401 at once", async () => {
-    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } }));
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "editor" } } }));
     const { key } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));
     expect((await api("GET", "/api/me", { key })).status).toBe(200);
     await api("DELETE", `/api/users/${user.id}`, { key: K });
@@ -676,7 +695,7 @@ describe("me, users and keys", () => {
   });
 
   it("POST /api/users/:user/keys returns the plain key once; GET /api/keys lists, filters by user and never shows hashes", async () => {
-    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "reader" } }));
+    const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "reader" } } }));
     const created = await api("POST", "/api/users/Hana/keys", { key: K });
     expect(created.status).toBe(201);
     const { key, info } = await json(created);
@@ -698,7 +717,7 @@ describe("me, users and keys", () => {
   });
 
   it("POST /api/users/:user/keys stores a trimmed label and returns it; GET /api/keys lists it; a bad label is 422", async () => {
-    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "editor" } } });
     const created = await json(await api("POST", "/api/users/Hana/keys", { key: K, body: { label: " claude-code " } }));
     expect(created.info.label).toBe("claude-code");
     const plain = await json(await api("POST", "/api/users/Hana/keys", { key: K }));
@@ -721,7 +740,7 @@ describe("me, users and keys", () => {
   });
 
   it("POST /api/users/:user/keys takes expiresAt and limits; bad ones are 422 on their path and write no key", async () => {
-    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "editor" } } });
     const made = await api("POST", "/api/users/Hana/keys", { key: K, body: { expiresAt: "2999-01-31", limits: ["5/minute", "100/day"] } });
     expect(made.status).toBe(201);
     const { info } = await json(made);
@@ -742,7 +761,7 @@ describe("me, users and keys", () => {
   });
 
   it("POST /api/users/:user/keys with replace revokes the others; an unknown user is 404 with the users add hint", async () => {
-    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "editor" } } });
     const first = await json(await api("POST", "/api/users/Hana/keys", { key: K }));
     const second = await json(await api("POST", "/api/users/Hana/keys", { key: K, body: { replace: true } }));
     expect((await api("GET", "/api/me", { key: first.key })).status).toBe(401);
@@ -752,7 +771,7 @@ describe("me, users and keys", () => {
 
     const unknown = await api("POST", "/api/users/Jiro/keys", { key: K });
     expect(unknown.status).toBe(404);
-    expect((await json(unknown)).error).toMatchObject({ code: "not_found", hint: "Run users add Jiro --role ... first." });
+    expect((await json(unknown)).error).toMatchObject({ code: "not_found", hint: "Run users add Jiro --roles ... first." });
     expect((await json(await api("GET", "/api/users", { key: K }))).items.map((u: { name: string }) => u.name)).toEqual(["Hana", "owner"]);
 
     const bad = await api("POST", "/api/users/Hana/keys", { key: K, body: { replace: "yes" } });
@@ -791,7 +810,7 @@ describe("me, users and keys", () => {
       401, { code: "key_expired", message: "This API key has expired", hint: "Ask a manager or admin for a new key." },
     ]);
     expect((await api("GET", "/api/me", { key: later })).status).toBe(200);
-    expect((await json(await api("GET", "/api/me", { key: later }))).user).toEqual({ id: "u_new", name: "new", role: "editor" });
+    expect((await json(await api("GET", "/api/me", { key: later }))).user).toEqual({ id: "u_new", name: "new", roles: { "*": "editor" }, canInvite: false, role: "editor" });
   });
 
   it("POST /api/keys makes a child key of the caller's own key, so a body for another user's key (name, role) is refused", async () => {
@@ -1227,7 +1246,7 @@ describe("front-door results (0.5.0 behaviour)", () => {
   it("an empty or whitespace body is {} on the optional-body routes", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
     const e = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "a" } } }));
-    await api("POST", "/api/users", { key: K, body: { name: "Hana", role: "editor" } });
+    await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "editor" } } });
 
     for (const body of [undefined, "", "  \n "]) {
       expect((await api("POST", "/api/media/prune", { key: K, body })).status).toBe(200);

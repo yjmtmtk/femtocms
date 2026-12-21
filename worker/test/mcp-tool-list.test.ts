@@ -86,9 +86,9 @@ describe("tools/list cache", () => {
     const asEditor = await fresh(keys.editor!);
     const asManager = await fresh(keys.manager!);
     await listBody(keys.editor!);
-    await env.DB.prepare("UPDATE users SET role = 'manager' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"manager"}' WHERE id = 'u_ed'`).run();
     expect(await listBody(keys.editor!)).toBe(asManager);
-    await env.DB.prepare("UPDATE users SET role = 'editor' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"editor"}' WHERE id = 'u_ed'`).run();
     expect(await listBody(keys.editor!)).toBe(asEditor);
   });
 

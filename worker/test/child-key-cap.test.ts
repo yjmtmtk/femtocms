@@ -67,9 +67,9 @@ describe("an admin's child key over the HTTP API", () => {
         ["DELETE", "/api/webhook", undefined, NO_WEBHOOK],
         ["GET", "/api/export", undefined, NO_TRANSFER],
         ["POST", "/api/import", { data: { format: "femtocms-export", version: 1 } }, NO_TRANSFER],
-        ["POST", "/api/users", { name: "boss", role: "admin" }, CANNOT_GIVE],
-        ["POST", "/api/users", { name: "svc", role: "reader" }, CANNOT_GIVE],
-        ["PATCH", "/api/users/ed", { role: "admin" }, CANNOT_GIVE],
+        ["POST", "/api/users", { name: "boss", roles: { "*": "admin" } }, CANNOT_GIVE],
+        ["POST", "/api/users", { name: "svc", roles: { "*": "reader" } }, CANNOT_GIVE],
+        ["PATCH", "/api/users/ed", { roles: { "*": "admin" } }, CANNOT_GIVE],
         ["PATCH", "/api/users/adm", { name: "adm2" }, OUT_OF_REACH],
         ["PATCH", "/api/users/owner", { name: "boss" }, OUT_OF_REACH],
         ["DELETE", "/api/users/adm", undefined, OUT_OF_REACH],
@@ -81,8 +81,8 @@ describe("an admin's child key over the HTTP API", () => {
         expect(await snapshot(), `${method} ${path}`).toEqual(before);
       }
       // A manager's reach stays: managers, editors and contributors, and invitations for them.
-      expect((await answer(await api("PATCH", "/api/users/ed", child, { role: "manager" }))).body.user).toMatchObject({ name: "ed", role: "manager" });
-      expect((await answer(await api("PATCH", "/api/users/ed", child, { role: "editor" }))).status).toBe(200);
+      expect((await answer(await api("PATCH", "/api/users/ed", child, { roles: { "*": "manager" } }))).body.user).toMatchObject({ name: "ed", roles: { "*": "manager" } });
+      expect((await answer(await api("PATCH", "/api/users/ed", child, { roles: { "*": "editor" } }))).status).toBe(200);
       const invited = await answer(await api("POST", "/api/users/ed/keys", child, { invitation: true }));
       expect(invited.status).toBe(201);
       expect(invited.body.invitation).toMatch(/^fcmsi_/);
@@ -93,7 +93,7 @@ describe("an admin's child key over the HTTP API", () => {
     expect((await api("GET", "/api/keys", K)).status).toBe(200);
     expect((await api("GET", "/api/webhook", K)).status).toBe(200);
     expect((await api("GET", "/api/export", K)).status).toBe(200);
-    expect((await answer(await api("PATCH", "/api/users/adm", K, { name: "adm2" }))).body.user).toMatchObject({ name: "adm2", role: "admin" });
+    expect((await answer(await api("PATCH", "/api/users/adm", K, { name: "adm2" }))).body.user).toMatchObject({ name: "adm2", roles: { "*": "admin" } });
     expect((await api("POST", "/api/users/ed/keys", K, {})).status).toBe(201);
   });
 });
@@ -125,10 +125,10 @@ describe("the same key over MCP", () => {
     const client = await connect(await appKey(K));
     const before = await snapshot();
     for (const [name, args, refusal] of [
-      ["invite_user", { user: "newbie", role: "admin" }, CANNOT_GIVE],
+      ["invite_user", { user: "newbie", roles: { "*": "admin" } }, CANNOT_GIVE],
       ["invite_user", { user: "adm" }, OUT_OF_REACH],
       ["invite_user", { user: "owner", replace: true }, OUT_OF_REACH],
-      ["update_user", { user: "ed", role: "admin" }, CANNOT_GIVE],
+      ["update_user", { user: "ed", roles: { "*": "admin" } }, CANNOT_GIVE],
       ["update_user", { user: "adm", name: "adm2" }, OUT_OF_REACH],
       ["remove_user", { user: "web" }, OUT_OF_REACH],
     ] as const) {
@@ -137,15 +137,15 @@ describe("the same key over MCP", () => {
       expect(errorOf(r), `${name} ${JSON.stringify(args)}`).toEqual(refusal);
       expect(await snapshot()).toEqual(before);
     }
-    expect((await call(client, "update_user", { user: "ed", role: "manager" })).structuredContent.user).toMatchObject({ role: "manager" });
+    expect((await call(client, "update_user", { user: "ed", roles: { "*": "manager" } })).structuredContent.user).toMatchObject({ roles: { "*": "manager" } });
   });
 
   it("an admin's root key in a header is a full admin for people and the activity log", async () => {
     const client = await connect(K);
-    expect((await call(client, "update_user", { user: "adm", name: "adm2" })).structuredContent.user).toMatchObject({ name: "adm2", role: "admin" });
-    const invited = await call(client, "invite_user", { user: "boss", role: "admin" });
+    expect((await call(client, "update_user", { user: "adm", name: "adm2" })).structuredContent.user).toMatchObject({ name: "adm2", roles: { "*": "admin" } });
+    const invited = await call(client, "invite_user", { user: "boss", roles: { "*": "admin" } });
     expect(invited.isError).toBeUndefined();
-    expect(invited.structuredContent.user).toMatchObject({ name: "boss", role: "admin" });
+    expect(invited.structuredContent.user).toMatchObject({ name: "boss", roles: { "*": "admin" } });
     expect((await call(client, "remove_user", { user: "web" })).structuredContent.user).toMatchObject({ name: "web", removedAt: expect.any(String) });
     // The owner's rows show their key and connection, and key rows of admins' keys are there.
     const items = (await call(client, "list_activity", {})).structuredContent.items as Out[];
@@ -154,7 +154,7 @@ describe("the same key over MCP", () => {
   });
 
   it("list_activity over MCP equals GET /api/activity for the same key: a manager's view for a child key, everything for the root key", async () => {
-    await call(await connect(K), "invite_user", { user: "boss", role: "admin" });
+    await call(await connect(K), "invite_user", { user: "boss", roles: { "*": "admin" } });
     const child = await appKey(K);
     const byMcp = async (key: string) => (await call(await connect(key), "list_activity", {})).structuredContent;
     const byHttp = async (key: string) => (await answer(await api("GET", "/api/activity", key))).body;

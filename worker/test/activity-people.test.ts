@@ -38,9 +38,9 @@ beforeEach(async () => {
 
 describe("users", () => {
   it("users add, restore, update and remove", async () => {
-    const { user: ed } = await addUser(mia(), { name: "ed", role: "editor" });
+    const { user: ed } = await addUser(mia(), { name: "ed", roles: { "*": "editor" } });
     await updateUser(mia(), "ed", { name: "ed2" });
-    await updateUser(mia(), "ed2", { role: "manager" });
+    await updateUser(mia(), "ed2", { roles: { "*": "manager" } });
     await createKey(admin(), ed.id);
     await createKey(admin(), ed.id);
     await clear();
@@ -51,23 +51,23 @@ describe("users", () => {
     ]);
     expect(detailOf(rows[0])).toEqual({ keys: 2 });
     await clear();
-    await addUser(mia(), { name: "ED2", role: "contributor" });
+    await addUser(mia(), { name: "ED2", roles: { "*": "contributor" } });
     rows = await activity();
     expect(rows).toEqual([expect.objectContaining({ action: "user.add", target_type: "user", target_id: ed.id, label: "ed2" })]);
-    expect(detailOf(rows[0])).toEqual({ role: "contributor", restored: true });
+    expect(detailOf(rows[0])).toEqual({ roles: { "*": "contributor" }, restored: true });
   });
 
   it("add, rename and role change rows", async () => {
-    const { user: ed } = await addUser(mia(), { name: "ed", role: "editor" });
+    const { user: ed } = await addUser(mia(), { name: "ed", roles: { "*": "editor" } });
     await updateUser(mia(), "ed", { name: "ed2" });
-    await updateUser(mia(), "ed2", { role: "manager" });
-    await updateUser(admin(), "ed2", { name: "ed3", role: "editor" });
+    await updateUser(mia(), "ed2", { roles: { "*": "manager" } });
+    await updateUser(admin(), "ed2", { name: "ed3", roles: { "*": "editor" } });
     const rows = await activity();
     expect(rows.map((r) => [r.action, r.target_type, r.target_id, r.label, detailOf(r)])).toEqual([
-      ["user.add", "user", ed.id, "ed", { role: "editor" }],
+      ["user.add", "user", ed.id, "ed", { roles: { "*": "editor" } }],
       ["user.update", "user", ed.id, "ed2", { name: { from: "ed", to: "ed2" } }],
-      ["user.update", "user", ed.id, "ed2", { role: { from: "editor", to: "manager" } }],
-      ["user.update", "user", ed.id, "ed3", { name: { from: "ed2", to: "ed3" }, role: { from: "manager", to: "editor" } }],
+      ["user.update", "user", ed.id, "ed2", { roles: { from: { "*": "editor" }, to: { "*": "manager" } } }],
+      ["user.update", "user", ed.id, "ed3", { name: { from: "ed2", to: "ed3" }, roles: { from: { "*": "manager" }, to: { "*": "editor" } } }],
     ]);
     expect(rows[0]).toMatchObject({ user_id: "u_mia", user_name: "mia", key_id: "k_mia", connection: "claude.ai", collection: null });
   });
@@ -76,7 +76,7 @@ describe("users", () => {
     const { user, keyId } = await inviteUser(mia(), { user: "hana", label: "claude" });
     const rows = await activity();
     expect(rows.map((r) => [r.action, r.target_id, r.label, detailOf(r)])).toEqual([
-      ["user.add", user.id, "hana", { role: "editor" }],
+      ["user.add", user.id, "hana", { roles: { "*": "editor" } }],
       ["key.create", keyId, "claude", { user: "hana", invitation: true }],
     ]);
   });
@@ -145,7 +145,7 @@ describe("keys", () => {
     const h = holdWrite(mia(), /^\s*UPDATE keys\b/i);
     const call = revokeKey(h.ctx, k.info.id);
     await h.reached;
-    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"admin"}' WHERE id = 'u_ed'`).run();
     h.release();
     await expect(call).rejects.toMatchObject(ADMIN_TARGET);
     expect(await activity()).toEqual([]);
@@ -155,7 +155,7 @@ describe("keys", () => {
     const h = holdWrite(mia(), /^\s*UPDATE users\b/i);
     const call = updateUser(h.ctx, "ed", { name: "x" });
     await h.reached;
-    await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = 'u_ed'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"admin"}' WHERE id = 'u_ed'`).run();
     h.release();
     await expect(call).rejects.toMatchObject(ADMIN_TARGET);
     expect(await activity()).toEqual([]);
@@ -165,8 +165,8 @@ describe("keys", () => {
 describe("no-op calls", () => {
   it("no-op people and webhook calls log nothing", async () => {
     await seedUser("u_ed", "ed", "editor");
-    await updateUser(mia(), "ed", { name: "ed", role: "editor" });
-    await updateUser(mia(), "ed", { role: "editor" });
+    await updateUser(mia(), "ed", { name: "ed", roles: { "*": "editor" } });
+    await updateUser(mia(), "ed", { roles: { "*": "editor" } });
     await removeUser(mia(), "ed");
     await clear();
     await removeUser(mia(), "ed");

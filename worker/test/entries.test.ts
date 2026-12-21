@@ -436,7 +436,7 @@ describe("contributors and editors", () => {
 
   it("a contributor edits their draft with a second key and after a rename; createdBy shows the new name", async () => {
     const owner = userCtx("admin", "u_owner", "owner");
-    const { user } = await addUser(owner, { name: "hana", role: "contributor" });
+    const { user } = await addUser(owner, { name: "hana", roles: { "*": "contributor" } });
     const viaKey = async (key: string) => {
       const { role, user: u } = await resolveCaller(env, `Bearer ${key}`);
       return createCtx(env, "https://cms.test", role, u!);

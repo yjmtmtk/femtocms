@@ -4,7 +4,7 @@ import {
   assertCanChangeMedia, assertCanCreate, assertCanEdit, assertCanPublish, assertCanTrash, assertStaff, requireAdmin, requireManager,
 } from "../src/core/access";
 import { createCtx, type Ctx } from "../src/core/context";
-import { canManagePeople, canManageRole, canPublish, isStaff, MANAGER_ROLES, SCOPED_ROLES, USER_ROLES, type Role } from "../src/core/roles";
+import { canManagePeople, canManageRole, canPublish, isStaff, USER_ROLES, type Role } from "../src/core/roles";
 import { ORIGIN, userCtx } from "./fixtures/users";
 
 type Outcome = "ok" | "forbidden" | "unauthorized";
@@ -73,15 +73,13 @@ describe("roles (spec §4.2)", () => {
 
   it("the role helpers: staff and draft readers are contributor, editor, manager and admin; publishers are editor, manager and admin; people are managed by managers (manager, editor, contributor) and admins (all)", () => {
     expect(USER_ROLES).toEqual(["admin", "manager", "editor", "contributor", "reader", "submitter"]);
-    expect(SCOPED_ROLES).toEqual(["editor", "contributor", "reader", "submitter"]);
     const roles: Role[] = [...USER_ROLES, "public"];
     expect(roles.filter(isStaff)).toEqual(["admin", "manager", "editor", "contributor"]);
     expect(roles.filter(canPublish)).toEqual(["admin", "manager", "editor"]);
     expect(roles.filter(canManagePeople)).toEqual(["admin", "manager"]);
-    expect(MANAGER_ROLES).toEqual(["manager", "editor", "contributor"]);
     for (const actor of roles) {
       for (const target of USER_ROLES) {
-        expect(canManageRole(actor, target), `${actor} → ${target}`).toBe(actor === "admin" || (actor === "manager" && MANAGER_ROLES.includes(target)));
+        expect(canManageRole(actor, target), `${actor} → ${target}`).toBe(actor === "admin" || (actor === "manager" && ["manager", "editor", "contributor"].includes(target)));
       }
     }
   });

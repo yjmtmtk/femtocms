@@ -55,7 +55,7 @@ export async function sumOf(item: string | null): Promise<number> {
 
 /** A user of `role` limited to `collections`, and a key of it (a submitter's key gets a limit of 1000 a minute). */
 export async function scopedKey(role: "reader" | "submitter", name: string, collections: string[]): Promise<string> {
-  expect((await api("POST", "/api/users", { key: K, body: { name, role, collections } })).status).toBe(201);
+  expect((await api("POST", "/api/users", { key: K, body: { name, roles: Object.fromEntries(collections.map((c) => [c, role])) } })).status).toBe(201);
   const res = await api("POST", `/api/users/${name}/keys`, { key: K, body: role === "submitter" ? { limits: ["1000/minute"] } : {} });
   expect(res.status).toBe(201);
   return ((await res.json()) as { key: string }).key;

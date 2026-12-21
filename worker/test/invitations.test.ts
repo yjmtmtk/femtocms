@@ -62,7 +62,7 @@ const call = (path: string, init: { method?: string; key?: string; body?: unknow
 beforeEach(async () => {
   await withOwner(NOW);
   await seedUser("u_mia", "mia", "manager");
-  await addUser(owner(), { name: "hana", role: "editor" });
+  await addUser(owner(), { name: "hana", roles: { "*": "editor" } });
 });
 
 describe("ticket format", () => {
@@ -186,7 +186,7 @@ describe("making an invitation", () => {
     const r = await inviteUser(mgr(), { user: "newbie" });
     expect(r.invitation).toMatch(/^Invitation: +fcmsi_/m);
     expect(r.invitation).not.toMatch(/fcms_[0-9a-zA-Z]{32}/);
-    expect(await refused(inviteUser(mgr(), { user: "r", role: "reader" }))).toMatchObject({ code: "forbidden" });
+    expect(await refused(inviteUser(mgr(), { user: "r", roles: { "*": "reader" } }))).toMatchObject({ code: "forbidden" });
     await seedUser("u_site", "site", "reader");
     expect(await refused(inviteUser(owner(), { user: "site" }))).toMatchObject({
       code: "bad_request", message: "site is a reader, and readers cannot use MCP, so there is no handover message",
@@ -386,7 +386,7 @@ describe("exchanging an invitation", () => {
     expect(await errorOf(await redeem(revoked.invitation))).toEqual(INVALID);
     expect(await errorOf(await redeem(generateTicket()))).toEqual(INVALID);
     const gone = await invite("hana");
-    await addUser(owner(), { name: "ivy", role: "editor" });
+    await addUser(owner(), { name: "ivy", roles: { "*": "editor" } });
     const ivy = await invite("ivy");
     await removeUser(owner(), "ivy");
     await env.DB.prepare("UPDATE keys SET revoked_at = NULL WHERE id = ?").bind(ivy.info.id).run(); // revoked by the removal: reopen to prove the user check too
@@ -537,11 +537,11 @@ describe("redeemInvitation (core)", () => {
 
   it("with mcp: a reader or submitter whose role changed since is refused before the ticket is used", async () => {
     const r = await invite("hana");
-    await env.DB.prepare("UPDATE users SET role = 'reader' WHERE name = 'hana'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"reader"}' WHERE name = 'hana'`).run();
     await expect(redeemInvitation(publicCtx(), r.invitation, undefined, { mcp: true })).rejects.toMatchObject({
       code: "forbidden", message: "A read key cannot use MCP; use a contributor, editor, manager or admin key.",
     });
-    await env.DB.prepare("UPDATE users SET role = 'submitter' WHERE name = 'hana'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"inquiries":"submitter"}' WHERE name = 'hana'`).run();
     await expect(redeemInvitation(publicCtx(), r.invitation, undefined, { mcp: true })).rejects.toMatchObject({
       code: "forbidden", message: "A submitter key cannot use MCP; use a contributor, editor, manager or admin key.",
     });

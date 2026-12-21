@@ -32,20 +32,20 @@ beforeEach(async () => {
 describe("HTTP bodies refuse unknown properties", () => {
   it("POST /api/users with colections is refused and creates no user", async () => {
     const before = await count("SELECT COUNT(*) AS n FROM users");
-    await unknown(await api("POST", "/api/users", { name: "hana", role: "editor", colections: ["news"] }), "colections");
+    await unknown(await api("POST", "/api/users", { name: "hana", roles: { "*": "editor" }, colections: ["news"] }), "colections");
     expect(await count("SELECT COUNT(*) AS n FROM users")).toBe(before);
   });
 
   it("POST /api/users from a reader is 403 before the body is looked at", async () => {
     const reader = await userKey("reader", "rio");
-    const res = await api("POST", "/api/users", { name: "hana", role: "editor", colections: ["news"] }, reader);
+    const res = await api("POST", "/api/users", { name: "hana", roles: { "*": "editor" }, colections: ["news"] }, reader);
     expect(res.status).toBe(403);
   });
 
   it("PATCH /api/users/:user with a typo next to a valid key changes nothing", async () => {
     await userKey("editor", "hana");
-    await unknown(await api("PATCH", "/api/users/hana", { role: "contributor", colections: ["news"] }), "colections");
-    expect(await count("SELECT COUNT(*) AS n FROM users WHERE name = 'hana' AND role = 'editor'")).toBe(1);
+    await unknown(await api("PATCH", "/api/users/hana", { roles: { "*": "contributor" }, colections: ["news"] }), "colections");
+    expect(await count(`SELECT COUNT(*) AS n FROM users WHERE name = 'hana' AND roles = '{"*":"editor"}'`)).toBe(1);
   });
 
   it("POST /api/media JSON: an unknown key, new in the body, both url and base64, and base64 without filename", async () => {

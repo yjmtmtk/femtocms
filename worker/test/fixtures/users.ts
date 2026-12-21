@@ -1,14 +1,17 @@
 import { env } from "cloudflare:test";
 import { createCtx, type CallerKey, type Ctx } from "../../src/core/context";
 import { createKey } from "../../src/core/keys";
-import { legacyTable, topRole, type RoleTable, type UserRole } from "../../src/core/roles";
+import { legacyTable, rolesJson, topRole, type RoleTable, type UserRole } from "../../src/core/roles";
 
 export const ORIGIN = "https://cms.test";
 
-/** Inserts an active user row, so presenters can show its name. */
-export async function seedUser(id: string, name: string, role: UserRole, opts?: { collections?: string[] }): Promise<void> {
-  await env.DB.prepare("INSERT INTO users (id, name, role, created_at, collections) VALUES (?, ?, ?, ?, ?)")
-    .bind(id, name, role, "2026-12-01T00:00:00.000Z", opts?.collections ? JSON.stringify(opts.collections) : null).run();
+/** What a seeded user holds besides its roles: `collections` turns a role into a table of those collections. */
+export interface SeedOpts { collections?: string[]; canInvite?: boolean; invitedBy?: string }
+
+/** Inserts an active user row, so presenters can show its name: a role (with collections) or a role table. */
+export async function seedUser(id: string, name: string, who: UserRole | RoleTable, opts?: SeedOpts): Promise<void> {
+  await env.DB.prepare("INSERT INTO users (id, name, roles, can_invite, invited_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(id, name, rolesJson(tableOf(who, opts?.collections)), opts?.canInvite ? 1 : 0, opts?.invitedBy ?? null, "2026-12-01T00:00:00.000Z").run();
 }
 
 /** A role table: a role with its collections (none: every collection) as before 0.36.0, or a table as it is. */
@@ -25,8 +28,8 @@ export function userCtx(
 }
 
 /** Inserts an active user (id `u_<name>` unless given) and returns a new key of it. */
-export async function userKey(role: UserRole, name: string, id = `u_${name}`, opts?: { collections?: string[] }): Promise<string> {
-  await seedUser(id, name, role, opts);
+export async function userKey(who: UserRole | RoleTable, name: string, id = `u_${name}`, opts?: SeedOpts): Promise<string> {
+  await seedUser(id, name, who, opts);
   return (await createKey(userCtx("admin", "u_owner", "owner"), id)).key;
 }
 

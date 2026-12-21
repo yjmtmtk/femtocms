@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FemtoClient } from "../src/client";
 import { keysCreate } from "../src/commands/keys";
-import { KEY_STORAGE_LINE, handoverMessage, isWebsiteUrl, type HandoverRole } from "../../worker/src/core/handover";
+import { KEY_STORAGE_LINE, handoverMessage, isWebsiteUrl } from "../../worker/src/core/handover";
+import type { RoleTable } from "../../worker/src/core/roles";
+
+/** The roles that get a handover message (readers and submitters cannot use MCP). */
+type HandoverRole = "contributor" | "editor" | "manager" | "admin";
 import { setExit } from "../src/output";
 import { buildProgram } from "../src/index";
 import { VERSION } from "../../worker/src/version";
@@ -13,7 +17,7 @@ const UNTIL = "2026-12-27T09:30:15.000Z";
 
 const URL_ = "https://cms.example.com";
 const input = (role: HandoverRole, over: Partial<Parameters<typeof handoverMessage>[0]> = {}) => ({
-  siteName: "Cafe Demo", userName: "Hana", url: URL_, invitation: TICKET, until: UNTIL, role, version: "9.8.7", ...over,
+  siteName: "Cafe Demo", userName: "Hana", url: URL_, invitation: TICKET, until: UNTIL, roles: { "*": role } as RoleTable, version: "9.8.7", ...over,
 });
 const ROLE_LINES: Record<HandoverRole, string> = {
   contributor: "Contributors write drafts and request a review; an editor, manager or admin publishes.",
@@ -62,6 +66,13 @@ describe("handoverMessage", () => {
     for (const bad of ["ftp://x", "cafe.example.com", "https://", ""]) expect(isWebsiteUrl(bad), bad).toBe(false);
   });
 
+  it("names the table and keeps the line of the strongest role", () => {
+    const lines = handoverMessage(input("editor", { roles: { news: "editor", column: "contributor", "*": "reader" } })).split("\n");
+    expect(lines[0]).toBe('You are invited to the femtocms CMS "Cafe Demo", as Hana (editor in news; contributor in column; reader in every other collection).');
+    expect(lines).toContain(ROLE_LINES.editor);
+    expect(handoverMessage(input("editor", { roles: { news: "editor" } })).split("\n")[0]).toBe('You are invited to the femtocms CMS "Cafe Demo", as Hana (editor in news).');
+  });
+
   it("uses the version it is given in the docs URL", () => {
     expect(handoverMessage(input("editor", { version: "1.2.3" }))).toContain("https://unpkg.com/femtocms@1.2.3/docs/reference.md");
   });
@@ -97,13 +108,14 @@ describe("keys create --invite", () => {
   });
 
   const users = [
-    { id: "u_owner", name: "owner", role: "admin", removedAt: null },
-    { id: "u_hana00000001", name: "Hana", role: "contributor", removedAt: null },
-    { id: "u_ed0000000001", name: "ed", role: "editor", removedAt: null },
-    { id: "u_mg0000000001", name: "mgr", role: "manager", removedAt: null },
-    { id: "u_rd0000000001", name: "reader1", role: "reader", removedAt: null },
-    { id: "u_sb0000000001", name: "form", role: "submitter", removedAt: null },
-    { id: "u_gone00000001", name: "gone", role: "contributor", removedAt: "2026-12-01T00:00:00.000Z" },
+    { id: "u_owner", name: "owner", roles: { "*": "admin" }, removedAt: null },
+    { id: "u_hana00000001", name: "Hana", roles: { "*": "contributor" }, removedAt: null },
+    { id: "u_ed0000000001", name: "ed", roles: { "*": "editor" }, removedAt: null },
+    { id: "u_mg0000000001", name: "mgr", roles: { "*": "manager" }, removedAt: null },
+    { id: "u_rd0000000001", name: "reader1", roles: { "*": "reader" }, removedAt: null },
+    { id: "u_sb0000000001", name: "form", roles: { inquiries: "submitter" }, removedAt: null },
+    { id: "u_gone00000001", name: "gone", roles: { "*": "contributor" }, removedAt: "2026-12-01T00:00:00.000Z" },
+    { id: "u_mx0000000001", name: "mixed", roles: { "*": "reader", news: "editor" }, removedAt: null },
   ];
   const info = { id: "k_9", user: { id: "u_hana00000001", name: "Hana" }, label: null, prefix: "fcms_NEWNEWNEWN", createdAt: "t", lastUsedAt: null, revokedAt: null };
   const ticketInfo = { ...info, prefix: "fcmsi_TICKETTICK", invitation: { until: UNTIL, used: false } };
@@ -157,6 +169,13 @@ describe("keys create --invite", () => {
     const r = (await keysCreate(s.client, "mgr", { invite: true })) as { invitation: string };
     expect(r.invitation).toContain("as mgr (manager).");
     expect(r.invitation.split("\n")).toContain(ROLE_LINES.manager);
+  });
+
+  it("keys create --invite reads the user's roles: the note names the table and keeps the strongest role's line", async () => {
+    const s = server();
+    const r = (await keysCreate(s.client, "mixed", { invite: true })) as { invitation: string };
+    expect(r.invitation).toContain("as mixed (editor in news; reader in every other collection).");
+    expect(r.invitation.split("\n")).toContain(ROLE_LINES.editor);
   });
 
   it("never reads the collections", async () => {
@@ -245,11 +264,11 @@ describe("keys create --invite", () => {
   it("--invite for an unknown or removed user fails before any POST, with a hint that names the user like the server does", async () => {
     const s = server();
     for (const [ref, hint] of [
-      ["nobody", "Run users add nobody --role ... first."],
-      ["gone", "Run users add gone --role ... first."],
-      ["u_gone00000001", "Run users add gone --role ... first."],
-      ["u_zzzzzzzzzzzz", "Run users add <name> --role <role> first."],
-      ["Jiro Sato", 'Run users add "Jiro Sato" --role ... first.'],
+      ["nobody", "Run users add nobody --roles ... first."],
+      ["gone", "Run users add gone --roles ... first."],
+      ["u_gone00000001", "Run users add gone --roles ... first."],
+      ["u_zzzzzzzzzzzz", "Run users add <name> --roles <table> first."],
+      ["Jiro Sato", 'Run users add "Jiro Sato" --roles ... first.'],
     ]) {
       await expect(keysCreate(s.client, ref, { invite: true })).rejects.toMatchObject({ code: "not_found", hint });
     }

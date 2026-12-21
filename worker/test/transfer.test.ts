@@ -21,6 +21,7 @@ import { md5 } from "./fixtures/md5";
 import { ctxOf, privateSite, uploadAs } from "./fixtures/private";
 import { seedUser, testKey, userCtx, userKey } from "./fixtures/users";
 import { withOwner } from "./fixtures/http";
+import { updateUser } from "../src/core/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
 const owner = () => userCtx("admin", "u_owner", "owner");
@@ -523,10 +524,17 @@ describe("importData", () => {
       env.DB.prepare("INSERT INTO keys (id, user_id, hash, prefix, created_at) VALUES (?, ?, ?, ?, ?)").bind(id, userId, hash, "fcms_xxxxxxxxxxxx", T0).run();
     const keyRows = async () =>
       (await env.DB.prepare("SELECT id, user_id, hash FROM keys ORDER BY id").all<{ id: string; user_id: string; hash: string }>()).results;
-    const userRow = (id: string) =>
-      env.DB.prepare("SELECT id, name, role, removed_at FROM users WHERE id = ?").bind(id).first<{ id: string; name: string; role: string; removed_at: string | null }>();
+    /** A users row, its role table parsed. */
+    const userRow = async (id: string) => {
+      const r = await env.DB.prepare("SELECT id, name, roles, removed_at FROM users WHERE id = ?").bind(id)
+        .first<{ id: string; name: string; roles: string; removed_at: string | null }>();
+      return r && { ...r, roles: JSON.parse(r.roles) as unknown };
+    };
     const fileUser = (over: Partial<NonNullable<ExportData["users"]>[number]> = {}) =>
-      ({ id: "u_ann", name: "ann", role: "editor", createdAt: T0, removedAt: null, ...over }) as NonNullable<ExportData["users"]>[number];
+      ({ id: "u_ann", name: "ann", roles: { "*": "editor" }, canInvite: false, invitedBy: null, createdAt: T0, removedAt: null, ...over }) as NonNullable<ExportData["users"]>[number];
+    /** A user as a file made before 0.36.0 holds it: role and collections. */
+    const legacyUser = (over: Record<string, unknown> = {}) =>
+      ({ id: "u_ann", name: "ann", role: "editor", createdAt: T0, removedAt: null, ...over }) as unknown as NonNullable<ExportData["users"]>[number];
 
     it("export -> import into a fresh site keeps users, keys, createdBy/updatedBy and review flags; an exported key authenticates", async () => {
       await seedUser("u_owner", "owner", "admin");
@@ -545,7 +553,9 @@ describe("importData", () => {
 
       const dump = await exportData(admin());
       expect(dump.users!.map((u) => u.id).sort()).toEqual(["u_ann", "u_gone", "u_hana", "u_owner"]);
-      expect(dump.users!.find((u) => u.id === "u_gone")).toEqual({ id: "u_gone", name: "gone", role: "reader", collections: null, createdAt: T0, removedAt: T0 });
+      expect(dump.users!.find((u) => u.id === "u_gone")).toEqual({
+        id: "u_gone", name: "gone", roles: { "*": "reader" }, canInvite: false, invitedBy: null, createdAt: T0, removedAt: T0,
+      });
       expect(dump.keys).toHaveLength(3);
       expect(dump.keys!.find((k) => k.userId === "u_ann")).toEqual({
         id: expect.stringMatching(/^k_/), userId: "u_ann", hash: await hashKey(annKey), prefix: annKey.slice(0, 16), createdAt: expect.any(String), revokedAt: null, label: null,
@@ -561,8 +571,8 @@ describe("importData", () => {
       await seedUser("u_owner", "owner", "admin");
       expect(await importData(owner(), { data: dump })).toEqual({ collections: 1, entries: 2, media: 0 });
 
-      expect((await userRow("u_hana"))).toMatchObject({ name: "hana", role: "contributor", removed_at: null });
-      expect((await userRow("u_gone"))).toMatchObject({ role: "reader", removed_at: T0 });
+      expect((await userRow("u_hana"))).toMatchObject({ name: "hana", roles: { "*": "contributor" }, removed_at: null });
+      expect((await userRow("u_gone"))).toMatchObject({ roles: { "*": "reader" }, removed_at: T0 });
       expect(await count("keys")).toBe(3);
       await expect(resolveCaller(env, `Bearer ${annKey}`)).resolves.toEqual({ role: "editor", user: { id: "u_ann", name: "ann" } });
       await expect(resolveCaller(env, `Bearer ${hanaKey}`)).resolves.toMatchObject({ role: "contributor" });
@@ -638,22 +648,25 @@ describe("importData", () => {
       await expect(resolveCaller(env, "Bearer fcms_" + "a".repeat(32))).resolves.toMatchObject({ user: { id: "u_owner" } });
     });
 
-    it("the owner stays admin and active even if the file demotes or removes it", async () => {
+    it("the owner is imported as {\"*\": \"admin\"}, without canInvite or invitedBy, and active, whatever the file says", async () => {
       await seedUser("u_owner", "owner", "admin");
-      const demoted = emptyDump({ users: [fileUser({ id: "u_owner", name: "owner", role: "reader", removedAt: T0 })] });
+      await seedUser("u_x", "x", "editor");
+      const demoted = emptyDump({ users: [fileUser({ id: "u_owner", name: "owner", roles: { news: "reader" }, canInvite: true, invitedBy: "u_x", removedAt: T0 })] });
       await importData(owner(), { data: demoted });
-      expect(await userRow("u_owner")).toEqual({ id: "u_owner", name: "owner", role: "admin", removed_at: null });
+      expect(await env.DB.prepare("SELECT id, name, roles, can_invite, invited_by, removed_at FROM users WHERE id = 'u_owner'").first()).toEqual({
+        id: "u_owner", name: "owner", roles: '{"*":"admin"}', can_invite: 0, invited_by: null, removed_at: null,
+      });
       // Also when the target has no owner yet: the file's row is inserted forced; its name may come from the file.
       await freshSite();
-      await importData(owner(), { data: emptyDump({ users: [fileUser({ id: "u_owner", name: "Boss", role: "reader", removedAt: T0 })] }) });
-      expect(await userRow("u_owner")).toEqual({ id: "u_owner", name: "Boss", role: "admin", removed_at: null });
+      await importData(owner(), { data: emptyDump({ users: [legacyUser({ id: "u_owner", name: "Boss", role: "reader", removedAt: T0 })] }) });
+      expect(await userRow("u_owner")).toEqual({ id: "u_owner", name: "Boss", roles: { "*": "admin" }, removed_at: null });
     });
 
-    it("a file user's name, role and removal replace the target's user with the same id", async () => {
+    it("a file user's name, roles and removal replace the target's user with the same id", async () => {
       await seedUser("u_owner", "owner", "admin");
       await seedUser("u_ann", "annie", "reader");
-      await importData(owner(), { data: emptyDump({ users: [fileUser({ name: "Ann", role: "editor", removedAt: T0 })] }) });
-      expect(await userRow("u_ann")).toEqual({ id: "u_ann", name: "Ann", role: "editor", removed_at: T0 });
+      await importData(owner(), { data: emptyDump({ users: [fileUser({ name: "Ann", roles: { news: "editor" }, removedAt: T0 })] }) });
+      expect(await userRow("u_ann")).toEqual({ id: "u_ann", name: "Ann", roles: { news: "editor" }, removed_at: T0 });
       expect(await count("users")).toBe(2);
     });
 
@@ -689,19 +702,103 @@ describe("importData", () => {
       await seedUser("u_owner", "owner", "admin");
       await seedUser("u_mia", "mia", "manager");
       const dump = await exportData(admin());
-      expect(dump.users!.find((u) => u.id === "u_mia")).toMatchObject({ role: "manager" });
+      expect(dump.users!.find((u) => u.id === "u_mia")).toMatchObject({ roles: { "*": "manager" } });
       await freshSite();
       await seedUser("u_owner", "owner", "admin");
       await importData(owner(), { data: emptyDump({ users: dump.users }) });
-      expect(await userRow("u_mia")).toEqual({ id: "u_mia", name: "mia", role: "manager", removed_at: null });
+      expect(await userRow("u_mia")).toEqual({ id: "u_mia", name: "mia", roles: { "*": "manager" }, removed_at: null });
     });
 
-    it("an unknown role is an issue at users[i].role", async () => {
+    it("an unknown role is an issue at users[i].role (a file made before 0.36.0) or users[i].roles.<key>", async () => {
       await seedUser("u_owner", "owner", "admin");
-      const e = await importData(owner(), { data: emptyDump({ users: [fileUser({ role: "owner" as never })] }) }).then(() => null, (x) => x);
+      const e = await importData(owner(), { data: emptyDump({ users: [legacyUser({ role: "owner" })] }) }).then(() => null, (x) => x);
       expect(e).toMatchObject({ code: "validation_failed" });
       expect(e.issues).toEqual([{ path: "users[0].role", message: "Invalid role", expected: "admin | manager | editor | contributor | reader | submitter", received: "owner" }]);
+      const bad = emptyDump({ users: [fileUser({ roles: { "*": "owner" } as never }), fileUser({ id: "u_b", name: "b", roles: { "*": "admin", news: "editor" } })] });
+      expect(await issuesOf(importData(owner(), { data: bad }))).toEqual(["users[0].roles.*", "users[1].roles.news"]);
       expect(await count("users")).toBe(1);
+    });
+
+    it("a round trip keeps roles, canInvite and invitedBy", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_dee", "dee", { news: "editor", column: "contributor" }, { canInvite: true });
+      await seedUser("u_ivy", "ivy", { news: "editor" }, { invitedBy: "u_dee" });
+      await seedUser("u_ind", "ind", { "*": "reader", news: "contributor" });
+      const dump = await exportData(admin());
+      expect(dump.users.filter((u) => u.id !== "u_owner").map(({ id, roles, canInvite, invitedBy }) => ({ id, roles, canInvite, invitedBy }))).toEqual([
+        { id: "u_dee", roles: { column: "contributor", news: "editor" }, canInvite: true, invitedBy: null },
+        { id: "u_ind", roles: { "*": "reader", news: "contributor" }, canInvite: false, invitedBy: null },
+        { id: "u_ivy", roles: { news: "editor" }, canInvite: false, invitedBy: "u_dee" },
+      ]);
+      const rows = async () => (await env.DB.prepare("SELECT id, roles, can_invite, invited_by FROM users ORDER BY id").all()).results;
+      const before = await rows();
+      await freshSite();
+      await seedUser("u_owner", "owner", "admin");
+      await importData(owner(), { data: dump });
+      expect(await rows()).toEqual(before);
+      expect({ ...(await exportData(admin())), exportedAt: "" }).toEqual({ ...dump, exportedAt: "" });
+    });
+
+    it("a 0.35.0 file (role and collections) imports mapped as the migration maps it", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const users = [
+        legacyUser({ id: "u_ed", name: "ed", role: "editor", collections: ["news", "events"] }),
+        legacyUser({ id: "u_mia", name: "mia", role: "manager" }),
+        legacyUser({ id: "u_web", name: "web", role: "reader", collections: null }),
+        legacyUser({ id: "u_form", name: "form", role: "submitter", collections: ["inquiries"] }),
+      ];
+      await importData(owner(), { data: emptyDump({ users }) });
+      expect((await env.DB.prepare("SELECT id, roles, can_invite, invited_by FROM users ORDER BY id").all()).results).toEqual([
+        { id: "u_ed", roles: '{"events":"editor","news":"editor"}', can_invite: 0, invited_by: null },
+        { id: "u_form", roles: '{"inquiries":"submitter"}', can_invite: 0, invited_by: null },
+        { id: "u_mia", roles: '{"*":"manager"}', can_invite: 0, invited_by: null },
+        { id: "u_owner", roles: '{"*":"admin"}', can_invite: 0, invited_by: null },
+        { id: "u_web", roles: '{"*":"reader"}', can_invite: 0, invited_by: null },
+      ]);
+    });
+
+    it("import stores a table given in reverse key order canonically, and the user can then be updated", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await importData(owner(), { data: emptyDump({ users: [fileUser({ id: "u_x", name: "x", roles: { news: "editor", "*": "reader" } })] }) });
+      expect(await env.DB.prepare("SELECT roles FROM users WHERE id = 'u_x'").first()).toEqual({ roles: '{"*":"reader","news":"editor"}' });
+      expect((await updateUser(admin(), "x", { name: "x2" })).user).toMatchObject({ name: "x2", roles: { "*": "reader", news: "editor" } });
+    });
+
+    it("import refuses both shapes in one user, an invitedBy outside the file or pointing at itself, and invitedBy with canInvite", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_here", "here", "editor"); // on the target, not in the file
+      const users = [
+        { ...fileUser({ id: "u_a", name: "a" }), role: "editor" } as never,
+        fileUser({ id: "u_b", name: "b", invitedBy: "u_here" }),
+        fileUser({ id: "u_c", name: "c", invitedBy: "u_c" }),
+        fileUser({ id: "u_d", name: "d", roles: { news: "editor" }, invitedBy: "u_e", canInvite: true }),
+        fileUser({ id: "u_e", name: "e", roles: { news: "editor" }, canInvite: true }),
+        { ...fileUser({ id: "u_f", name: "f" }), collections: ["news"] } as never,
+      ];
+      expect((await issuesOf(importData(owner(), { data: emptyDump({ users }) }))).sort()).toEqual(
+        ["users[0].role", "users[1].invitedBy", "users[2].invitedBy", "users[3].canInvite", "users[5].collections"],
+      );
+      expect(await count("users")).toBe(2);
+      // The named delegate need not hold canInvite any more.
+      await importData(owner(), { data: emptyDump({ users: [fileUser({ id: "u_e", name: "e" }), fileUser({ id: "u_d", name: "d", invitedBy: "u_e" })] }) });
+      expect(await env.DB.prepare("SELECT invited_by FROM users WHERE id = 'u_d'").first()).toEqual({ invited_by: "u_e" });
+    });
+
+    it("import refuses canInvite on a manager, an admin, a submitter and a readers-only table", async () => {
+      await seedUser("u_owner", "owner", "admin");
+      const users = [
+        fileUser({ id: "u_a", name: "a", roles: { "*": "manager" }, canInvite: true }),
+        fileUser({ id: "u_b", name: "b", roles: { "*": "admin" }, canInvite: true }),
+        fileUser({ id: "u_c", name: "c", roles: { inquiries: "submitter" }, canInvite: true }),
+        fileUser({ id: "u_d", name: "d", roles: { "*": "reader", news: "visitor" }, canInvite: true }),
+        fileUser({ id: "u_e", name: "e", canInvite: "yes" as never }),
+        fileUser({ id: "u_f", name: "f", roles: { "*": "reader", news: "contributor" }, canInvite: true }),
+      ];
+      expect(await issuesOf(importData(owner(), { data: emptyDump({ users }) }))).toEqual(
+        ["users[0].canInvite", "users[1].canInvite", "users[2].canInvite", "users[3].canInvite", "users[4].canInvite"],
+      );
+      await importData(owner(), { data: emptyDump({ users: users.slice(5) }) });
+      expect(await env.DB.prepare("SELECT can_invite FROM users WHERE id = 'u_f'").first()).toEqual({ can_invite: 1 });
     });
 
     it("only the owner imports keys of the owner: another admin gets an issue at keys[i].userId and nothing is written", async () => {
@@ -762,14 +859,14 @@ describe("importData", () => {
 
     describe("scopes, expiry and limits", () => {
       const scopedRows = async () => ({
-        users: (await env.DB.prepare("SELECT id, collections FROM users ORDER BY id").all()).results,
+        users: (await env.DB.prepare("SELECT id, roles FROM users ORDER BY id").all()).results,
         keys: (await env.DB.prepare("SELECT id, expires_at, limits FROM keys ORDER BY id").all()).results,
       });
       const fileKey = (i: number, userId: string, over: Record<string, unknown> = {}) =>
         ({ id: `k_${String(i).repeat(12)}`, userId, hash: "0".repeat(63) + i, prefix: "fcms_aaaaaaaaaaa", createdAt: T0, revokedAt: null, ...over });
       const keysOf = (...keys: ReturnType<typeof fileKey>[]) => keys as unknown as ExportData["keys"];
 
-      it("round trip keeps scopes, expiry and limits, and old files import as null", async () => {
+      it("round trip keeps tables, expiry and limits, and old files import as null", async () => {
         await seedUser("u_owner", "owner", "admin");
         await seedUser("u_sub", "sub", "submitter", { collections: ["news"] });
         await seedUser("u_ed", "ed", "editor", { collections: ["news", "events"] });
@@ -780,9 +877,11 @@ describe("importData", () => {
         await env.DB.prepare("INSERT INTO key_counts (key_id, per, window_start, count) VALUES (?, 'minute', ?, 3)").bind(sub.info.id, T0).run();
 
         const dump = await exportData(admin());
-        expect(dump.users.find((u) => u.id === "u_sub")).toEqual({ id: "u_sub", name: "sub", role: "submitter", collections: ["news"], createdAt: T0, removedAt: null });
-        expect(dump.users.find((u) => u.id === "u_ed")!.collections).toEqual(["news", "events"]);
-        expect(dump.users.find((u) => u.id === "u_all")!.collections).toBeNull();
+        expect(dump.users.find((u) => u.id === "u_sub")).toEqual({
+          id: "u_sub", name: "sub", roles: { news: "submitter" }, canInvite: false, invitedBy: null, createdAt: T0, removedAt: null,
+        });
+        expect(dump.users.find((u) => u.id === "u_ed")!.roles).toEqual({ events: "editor", news: "editor" });
+        expect(dump.users.find((u) => u.id === "u_all")!.roles).toEqual({ "*": "editor" });
         expect(dump.keys.find((k) => k.id === sub.info.id)).toMatchObject({ expiresAt: null, limits: ["5/minute", "100/day"] });
         expect(dump.keys.find((k) => k.id === ed.info.id)).toMatchObject({ expiresAt: "2099-01-02T00:00:00.000Z", limits: ["10/hour", "200/month"] });
         expect(dump.keys.find((k) => k.id === all.info.id)).toMatchObject({ expiresAt: null, limits: null });
@@ -797,21 +896,21 @@ describe("importData", () => {
         expect(await count("key_counts")).toBe(0); // counters are never imported
         expect({ ...(await exportData(admin())), exportedAt: "" }).toEqual({ ...dump, exportedAt: "" });
 
-        // A file from before 0.25.0 has none of the fields (and no submitter): everything imports as null.
+        // A file from before 0.25.0 has a role and none of the fields (and no submitter): the whole site, and keys as null.
         await freshSite();
         await seedUser("u_owner", "owner", "admin");
         const old = structuredClone(dump);
-        for (const u of old.users) {
-          delete (u as { collections?: unknown }).collections;
-          if (u.role === "submitter") u.role = "reader";
-        }
+        old.users = old.users.map(({ roles, canInvite: _c, invitedBy: _i, ...u }) => {
+          const top = Object.values(roles)[0]!;
+          return { ...u, role: top === "submitter" ? "reader" : top } as never;
+        });
         for (const k of old.keys) {
           delete (k as { expiresAt?: unknown }).expiresAt;
           delete (k as { limits?: unknown }).limits;
         }
         await importData(owner(), { data: old });
         const rows = await scopedRows();
-        expect(rows.users.map((u) => u.collections)).toEqual([null, null, null, null]);
+        expect(rows.users.map((u) => u.roles)).toEqual(['{"*":"editor"}', '{"*":"editor"}', '{"*":"admin"}', '{"*":"reader"}']);
         expect(rows.keys.map((k) => [k.expires_at, k.limits])).toEqual([[null, null], [null, null], [null, null]]);
         await expect(resolveCaller(env, `Bearer ${ed.key}`)).resolves.toMatchObject({ role: "editor" });
       });
@@ -839,19 +938,19 @@ describe("importData", () => {
         await expect(resolveCaller(env, `Bearer ${plain}`)).rejects.toMatchObject({ code: "key_expired" });
       });
 
-      it("users: a submitter needs a scope, a manager or admin has none, and a scope is a list of collection names", async () => {
+      it("users of a file made before 0.36.0: a submitter needs collections, a manager or admin has none, and they are collection names", async () => {
         await seedUser("u_owner", "owner", "admin");
         const users = [
-          fileUser({ id: "u_a", name: "a", role: "submitter" }),
-          fileUser({ id: "u_b", name: "b", role: "manager", collections: ["news"] } as never),
-          fileUser({ id: "u_c", name: "c", role: "admin", collections: ["news"] } as never),
-          fileUser({ id: "u_d", name: "d", role: "editor", collections: [] } as never),
-          fileUser({ id: "u_e", name: "e", role: "reader", collections: ["Bad Name"] } as never),
-          fileUser({ id: "u_f", name: "f", role: "contributor", collections: "news" } as never),
-          fileUser({ id: "u_g", name: "g", role: "submitter", collections: null } as never),
+          legacyUser({ id: "u_a", name: "a", role: "submitter" }),
+          legacyUser({ id: "u_b", name: "b", role: "manager", collections: ["news"] }),
+          legacyUser({ id: "u_c", name: "c", role: "admin", collections: ["news"] }),
+          legacyUser({ id: "u_d", name: "d", role: "editor", collections: [] }),
+          legacyUser({ id: "u_e", name: "e", role: "reader", collections: ["Bad Name"] }),
+          legacyUser({ id: "u_f", name: "f", role: "contributor", collections: "news" }),
+          legacyUser({ id: "u_g", name: "g", role: "submitter", collections: null }),
           // A name no collection has (yet, or any more) is allowed, as in users add.
-          fileUser({ id: "u_h", name: "h", role: "submitter", collections: ["news", "later", "news"] } as never),
-          fileUser({ id: "u_i", name: "i", role: "manager", collections: null } as never),
+          legacyUser({ id: "u_h", name: "h", role: "submitter", collections: ["news", "later", "news"] }),
+          legacyUser({ id: "u_i", name: "i", role: "manager", collections: null }),
         ];
         expect(await issuesOf(importData(owner(), { data: emptyDump({ users }) }))).toEqual(
           ["users[0].collections", "users[1].collections", "users[2].collections", "users[3].collections", "users[4].collections", "users[5].collections", "users[6].collections"],
@@ -859,23 +958,24 @@ describe("importData", () => {
         expect(await count("users")).toBe(1);
 
         await importData(owner(), { data: emptyDump({ users: users.slice(7) }) });
-        expect((await scopedRows()).users).toEqual([{ id: "u_h", collections: '["news","later"]' }, { id: "u_i", collections: null }, { id: "u_owner", collections: null }]);
+        expect((await scopedRows()).users).toEqual([
+          { id: "u_h", roles: '{"later":"submitter","news":"submitter"}' }, { id: "u_i", roles: '{"*":"manager"}' }, { id: "u_owner", roles: '{"*":"admin"}' },
+        ]);
       });
 
-      it("the owner is imported without a scope; a file owner that is an admin with a scope is refused", async () => {
+      it("the owner is imported as {\"*\": \"admin\"}; a file owner that is an admin with collections is refused", async () => {
         await seedUser("u_owner", "owner", "admin");
-        const scopedAdmin = fileUser({ id: "u_owner", name: "owner", role: "admin", collections: ["news"] } as never);
+        const scopedAdmin = legacyUser({ id: "u_owner", name: "owner", role: "admin", collections: ["news"] });
         expect(await issuesOf(importData(owner(), { data: emptyDump({ users: [scopedAdmin] }) }))).toEqual(["users[0].collections"]);
-        // A file demoting the owner to a scoped reader: the owner stays an admin, so its scope is dropped too.
-        await importData(owner(), { data: emptyDump({ users: [fileUser({ id: "u_owner", name: "owner", role: "reader", collections: ["news"] } as never)] }) });
-        expect(await userRow("u_owner")).toMatchObject({ role: "admin" });
-        expect((await scopedRows()).users).toEqual([{ id: "u_owner", collections: null }]);
+        // A file demoting the owner to a scoped reader: the owner stays an admin of the whole site.
+        await importData(owner(), { data: emptyDump({ users: [legacyUser({ id: "u_owner", name: "owner", role: "reader", collections: ["news"] })] }) });
+        expect((await scopedRows()).users).toEqual([{ id: "u_owner", roles: '{"*":"admin"}' }]);
       });
 
       it("keys: a submitter's active key needs limits, the owner's keys have none, and limits are checked", async () => {
         await seedUser("u_owner", "owner", "admin");
         await seedUser("u_here", "here", "submitter", { collections: ["news"] });
-        const sub = fileUser({ id: "u_sub", name: "sub", role: "submitter", collections: ["news"] } as never);
+        const sub = fileUser({ id: "u_sub", name: "sub", roles: { news: "submitter" } });
         const keys = keysOf(
           fileKey(1, "u_sub"), // active, no limits
           fileKey(2, "u_sub", { limits: [] }), // an empty list is none
@@ -899,12 +999,13 @@ describe("importData", () => {
       it("a file that makes a user of this site a submitter is refused while that user has an active key without limits here", async () => {
         await seedUser("u_owner", "owner", "admin");
         await userKey("editor", "ann");
-        const dump = emptyDump({ users: [fileUser({ role: "submitter", collections: ["news"] } as never)] });
-        expect(await issuesOf(importData(owner(), { data: dump }))).toEqual(["users[0].role"]);
-        expect(await userRow("u_ann")).toMatchObject({ role: "editor" });
+        const dump = emptyDump({ users: [fileUser({ roles: { news: "submitter" } })] });
+        expect(await issuesOf(importData(owner(), { data: dump }))).toEqual(["users[0].roles"]);
+        expect(await issuesOf(importData(owner(), { data: emptyDump({ users: [legacyUser({ role: "submitter", collections: ["news"] })] }) }))).toEqual(["users[0].role"]);
+        expect(await userRow("u_ann")).toMatchObject({ roles: { "*": "editor" } });
         await env.DB.prepare("UPDATE keys SET revoked_at = ? WHERE user_id = 'u_ann'").bind(T0).run();
         await importData(owner(), { data: dump });
-        expect(await userRow("u_ann")).toMatchObject({ role: "submitter" });
+        expect(await userRow("u_ann")).toMatchObject({ roles: { news: "submitter" } });
       });
 
       it("an import made with a key that has limits or an expiry is refused (forbidden), writing nothing", async () => {
@@ -1675,7 +1776,7 @@ describe("the uploader and the form-upload mark in export and import", () => {
     // A user that is only in the file is fine as the uploader.
     await put();
     const fileOnly = structuredClone(dump);
-    fileOnly.users.push({ id: "u_newbie", name: "newbie", role: "editor", collections: ["quotes"], createdAt: "2026-12-01T00:00:00.000Z", removedAt: null });
+    fileOnly.users.push({ id: "u_newbie", name: "newbie", roles: { quotes: "editor" }, canInvite: false, invitedBy: null, createdAt: "2026-12-01T00:00:00.000Z", removedAt: null });
     (fileOnly.media[i(s.photo)] as { createdBy?: string | null }).createdBy = "u_newbie";
     await importData(owner(), { data: fileOnly });
     expect((await rows())[s.photo]).toMatchObject({ created_by: "u_newbie" });

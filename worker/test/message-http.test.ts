@@ -157,7 +157,7 @@ describe("Femtocms-Message refused", () => {
   });
 
   it("from a submitter key, before the encoding check", async () => {
-    expect((await send("POST", "/api/users", { body: { name: "sam", role: "submitter", collections: ["news"] } })).status).toBe(201);
+    expect((await send("POST", "/api/users", { body: { name: "sam", roles: { news: "submitter" } } })).status).toBe(201);
     const res = await send("POST", "/api/users/sam/keys", { body: { limits: ["1000/minute"] } });
     const key = ((await res.json()) as { key: string }).key;
     for (const message of ["why", "é"]) {

@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { KEY_RE, generateKey } from "../../worker/src/core/key-format";
+import { KEY_RE, generateKey, hashKey } from "../../worker/src/core/key-format";
+import { splitSql } from "../src/deploy/split-sql";
 import { COMPATIBILITY_DATE, MINIFLARE_VERSION, bundledPaths, packageRoot } from "../src/deploy/site-config";
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
 import { FemtoClient } from "../src/client";
@@ -158,6 +159,28 @@ async function withDb<T>(state: string, d1Id: string, f: (db: D1Database) => Pro
 const D1_MIGRATIONS_TABLE =
   "CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)";
 
+/**
+ * A database as an older femtocms left it: the named migrations applied as the runner applies them (each with its
+ * d1_migrations row), and the owner with `key` in the users table of that version (a role). Today's runner cannot make it
+ * itself: its owner key SQL writes the role table of database version 19.
+ */
+async function oldDatabase(state: string, d1Id: string, migrationsDir: string, names: string[], key: string): Promise<void> {
+  await withDb(state, d1Id, async (db) => {
+    await db.prepare(D1_MIGRATIONS_TABLE).run();
+    for (const name of names) {
+      await db.batch([
+        ...splitSql(readFileSync(join(migrationsDir, name), "utf8")).map((sql) => db.prepare(sql)),
+        db.prepare("INSERT INTO d1_migrations (name) VALUES (?)").bind(name),
+      ]);
+    }
+    const now = new Date().toISOString();
+    await db.batch([
+      db.prepare("INSERT INTO users (id, name, role, created_at) VALUES ('u_owner', 'owner', 'admin', ?)").bind(now),
+      db.prepare("INSERT INTO keys (id, user_id, hash, prefix, created_at) VALUES ('k_owner', 'u_owner', ?, ?, ?)").bind(await hashKey(key), key.slice(0, 16), now),
+    ]);
+  });
+}
+
 const url = (port: number, path: string) => `http://127.0.0.1:${port}${path}`;
 
 async function api(port: number, path: string, key: string, body?: unknown): Promise<{ status: number; json: any }> {
@@ -248,7 +271,7 @@ describe("local runner", { timeout: 60_000 }, () => {
 
   it("SIGTERM stops the runner and frees the port", async () => {
     // For the next tests, while run 1 still serves: another user and a key of theirs.
-    const taro = await api(port, "/api/users", K, { name: "taro", role: "editor" });
+    const taro = await api(port, "/api/users", K, { name: "taro", roles: { "*": "editor" } });
     expect(taro.status).toBe(201);
     const key = await api(port, `/api/users/${taro.json.user.id}/keys`, K, {});
     expect(key.status).toBe(201);
@@ -261,23 +284,23 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(readdirSync(run1.cwd)).toEqual([]); // no .wrangler, no cf.json
   });
 
-  it("a second serve reads the same state: current, version 13, nothing applied twice, same key", async () => {
+  it("a second serve reads the same state: current, version 19, nothing applied twice, same key", async () => {
     const run = startRunner({ ...serveConfig(port, K), plan: "free" });
-    expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "18", key: K, keyIsNew: false });
+    expect(await run.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "19", key: K, keyIsNew: false });
     expect((await api(port, "/api/me", K)).json).toMatchObject({ plan: "free", caps: { list: 100, batch: 25 } });
     const users = await api(port, "/api/users", K);
     expect(users.json.items.map((u: { name: string }) => u.name)).toContain("taro");
     expect(await stop(run)).toBe(0);
     expect(run.stderr()).not.toContain("Applied migration");
     const migrations = await withDb(state, d1Id, (db) => db.prepare("SELECT name FROM d1_migrations").all());
-    expect(migrations.results).toEqual([{ name: "0001_init.sql" }, { name: "0002_v4.sql" }, { name: "0003_v5.sql" }, { name: "0004_v6.sql" }, { name: "0005_v7.sql" }, { name: "0006_v8.sql" }, { name: "0007_v9.sql" }, { name: "0008_v10.sql" }, { name: "0009_v11.sql" }, { name: "0010_v12.sql" }, { name: "0011_v13.sql" }, { name: "0012_v14.sql" }, { name: "0013_v15.sql" }, { name: "0014_v16.sql" }, { name: "0015_v17.sql" }, { name: "0016_v18.sql" }]);
+    expect(migrations.results).toEqual([{ name: "0001_init.sql" }, { name: "0002_v4.sql" }, { name: "0003_v5.sql" }, { name: "0004_v6.sql" }, { name: "0005_v7.sql" }, { name: "0006_v8.sql" }, { name: "0007_v9.sql" }, { name: "0008_v10.sql" }, { name: "0009_v11.sql" }, { name: "0010_v12.sql" }, { name: "0011_v13.sql" }, { name: "0012_v14.sql" }, { name: "0013_v15.sql" }, { name: "0014_v16.sql" }, { name: "0015_v17.sql" }, { name: "0016_v18.sql" }, { name: "0017_v19.sql" }]);
   });
 
   it("a key that is not an active owner key is replaced", async () => {
     expect(K3).toMatch(KEY_RE);
     run4 = startRunner(serveConfig(port, K3));
     const result = await run4.result;
-    expect(result).toMatchObject({ femtocmsLocal: 1, schema: "current", version: "18", keyIsNew: true });
+    expect(result).toMatchObject({ femtocmsLocal: 1, schema: "current", version: "19", keyIsNew: true });
     const key = (result as { key: string }).key;
     expect(key).toMatch(KEY_RE);
     expect(key).not.toBe(K3);
@@ -288,7 +311,7 @@ describe("local runner", { timeout: 60_000 }, () => {
 
   it("check mode works while a server runs on the saved port", async () => {
     const check = startRunner({ ...serveConfig(port, K), mode: "check" });
-    expect(await check.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "18", collections: [{ name: "md", kind: "list", href: null }] });
+    expect(await check.result).toEqual({ femtocmsLocal: 1, schema: "current", version: "19", collections: [{ name: "md", kind: "list", href: null }] });
     expect(await within(check.exited, 10_000, "the check")).toBe(0);
     expect((await fetch(url(port, "/"))).status).toBe(200);
     expect(await stop(run4)).toBe(0);
@@ -344,15 +367,11 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(after).toEqual({ migrations: [{ name: "0001_init.sql" }, { name: "0002_oauth.sql" }], oauth: [] });
   });
 
-  it("a 0.7.0 database (version 3) is upgraded in place: 0002 to 0016 are applied, the content stays, version 18", async () => {
-    // A schema 3 database exactly as 0.7.0 made it: the runner with only 0001_init.sql in its migrations folder.
-    const oldMigrations = tempDir("femtocms-runner-v3-migrations-");
-    writeFileSync(join(oldMigrations, "0001_init.sql"), readFileSync(join(migrationsDir, "0001_init.sql"), "utf8"));
+  it("a 0.7.0 database (version 3) is upgraded in place: 0002 to 0017 are applied, the content stays, version 19", async () => {
+    // A schema 3 database as 0.7.0 made it: only 0001_init.sql applied, and its owner.
     const v3 = join(tempDir("femtocms-runner-v3-"), "state");
     const v3Id = crypto.randomUUID();
-    const first = startRunner({ mode: "serve", main, wasm, migrationsDir: oldMigrations, state: v3, d1Id: v3Id, port: await freePort(), key: K });
-    expect(await first.result).toMatchObject({ femtocmsLocal: 1, schema: "new" });
-    expect(await stop(first)).toBe(0);
+    await oldDatabase(v3, v3Id, migrationsDir, ["0001_init.sql"], K);
     await withDb(v3, v3Id, (db) =>
       db.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_1', 'news', 'list', '[]', 'x', 'x')").run());
 
@@ -374,25 +393,20 @@ describe("local runner", { timeout: 60_000 }, () => {
     expect(run.stderr()).toContain("Applied migration 0014_v16.sql");
     expect(run.stderr()).toContain("Applied migration 0015_v17.sql");
     expect(run.stderr()).toContain("Applied migration 0016_v18.sql");
+    expect(run.stderr()).toContain("Applied migration 0017_v19.sql");
     expect(run.stderr()).not.toContain("Applied migration 0001_init.sql");
     const after = await withDb(v3, v3Id, async (db) => ({
       version: await db.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first(),
       news: await db.prepare("SELECT name, href FROM collections").all(),
     }));
-    expect(after).toEqual({ version: { value: "18" }, news: expect.objectContaining({ results: [{ name: "news", href: null }] }) });
+    expect(after).toEqual({ version: { value: "19" }, news: expect.objectContaining({ results: [{ name: "news", href: null }] }) });
   });
 
   it("dev upgrades a version 6 database and indexes its unique fields", async () => {
-    // A schema 6 database as 0.14.x made it: the runner with every migration before 0005 in its migrations folder.
-    const oldMigrations = tempDir("femtocms-runner-v6-migrations-");
-    for (const name of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql") && f < "0005")) {
-      writeFileSync(join(oldMigrations, name), readFileSync(join(migrationsDir, name), "utf8"));
-    }
+    // A schema 6 database as 0.14.x made it: every migration before 0005 applied, and its owner.
     const v6 = join(tempDir("femtocms-runner-v6-"), "state");
     const v6Id = crypto.randomUUID();
-    const first = startRunner({ mode: "serve", main, wasm, migrationsDir: oldMigrations, state: v6, d1Id: v6Id, port: await freePort(), key: K });
-    expect(await first.result).toMatchObject({ femtocmsLocal: 1, schema: "new", version: null });
-    expect(await stop(first)).toBe(0);
+    await oldDatabase(v6, v6Id, migrationsDir, readdirSync(migrationsDir).filter((f) => f.endsWith(".sql") && f < "0005").sort(), K);
     await withDb(v6, v6Id, (db) =>
       db.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_1', 'products', 'list', ?, 'x', 'x')")
         .bind('[{"name":"sku","type":"text","unique":true}]').run());
@@ -406,11 +420,11 @@ describe("local runner", { timeout: 60_000 }, () => {
       version: await db.prepare("SELECT value FROM settings WHERE key = 'schema_version'").first(),
       index: (await db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'entries_unique_%'").all()).results,
     }));
-    expect(after).toEqual({ version: { value: "18" }, index: [{ name: "entries_unique_sku" }] });
+    expect(after).toEqual({ version: { value: "19" }, index: [{ name: "entries_unique_sku" }] });
 
     // The next start has nothing left to index.
     const again = startRunner({ mode: "serve", main, wasm, migrationsDir, state: v6, d1Id: v6Id, port: await freePort(), key: K });
-    expect(await again.result).toMatchObject({ femtocmsLocal: 1, schema: "current", version: "18" });
+    expect(await again.result).toMatchObject({ femtocmsLocal: 1, schema: "current", version: "19" });
     expect(await stop(again)).toBe(0);
     expect(again.stderr()).not.toContain("Indexed fields");
   });

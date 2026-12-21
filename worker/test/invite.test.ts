@@ -28,7 +28,7 @@ const READER_TARGET = {
 };
 const cannotGive = (role: string) => ({
   code: "forbidden", message: `A manager cannot give the ${role} role`,
-  hint: "A manager can give the roles manager, editor and contributor. Ask the site's administrator for anything else.",
+  hint: "A manager gives the manager role, or tables with at least one contributor or editor entry and otherwise reader or visitor entries. Ask the site's administrator for anything else.",
 });
 const isReader = (name: string) => ({
   code: "bad_request", message: `${name} is a reader, and readers cannot use MCP, so there is no handover message`,
@@ -56,11 +56,11 @@ describe("inviteUser", () => {
 
   it("inviteUser creates an editor by default and returns the invitation note: a ticket, never a key, which only an exchange turns into one", async () => {
     const r = await inviteUser(mgr(), { user: "Tanaka" });
-    expect(r.user).toMatchObject({ name: "Tanaka", role: "editor", removedAt: null });
+    expect(r.user).toMatchObject({ name: "Tanaka", roles: { "*": "editor" }, removedAt: null });
     const ticket = ticketOf(r.invitation);
     expect(ticket).toMatch(/^fcmsi_[0-9a-zA-Z]{32}$/);
     expect(r.invitation).toBe(handoverMessage({
-      siteName: env.SITE_NAME, url: ORIGIN, invitation: ticket, until: await untilOf(r.keyId), userName: "Tanaka", role: "editor", version: VERSION,
+      siteName: env.SITE_NAME, url: ORIGIN, invitation: ticket, until: await untilOf(r.keyId), userName: "Tanaka", roles: { "*": "editor" }, version: VERSION,
     }));
     expect(r.invitation).not.toMatch(/fcms_[0-9a-zA-Z]{32}/);
     await expect(resolveCaller(env, `Bearer ${ticket}`)).rejects.toMatchObject({ code: "unauthorized", message: "This is an invitation, not a key" });
@@ -75,7 +75,7 @@ describe("inviteUser", () => {
     const r = await inviteUser(mgr(), { user: "x1", website: "https://cafe.example.com", label: "claude.ai" });
     expect(r.invitation.split("\n")).toContain("Website:    https://cafe.example.com   (its pages show the CMS content)");
     expect(r.invitation).toBe(handoverMessage({
-      siteName: env.SITE_NAME, url: ORIGIN, invitation: ticketOf(r.invitation), until: await untilOf(r.keyId), userName: "x1", role: "editor", version: VERSION,
+      siteName: env.SITE_NAME, url: ORIGIN, invitation: ticketOf(r.invitation), until: await untilOf(r.keyId), userName: "x1", roles: { "*": "editor" }, version: VERSION,
       website: "https://cafe.example.com",
     }));
     const before = await snapshot();
@@ -88,32 +88,18 @@ describe("inviteUser", () => {
     expect(await snapshot()).toEqual(before);
   });
 
-  it("re-inviting never changes a role", async () => {
-    const { user: ed } = await addUser(admin(), { name: "ed", role: "editor" });
+  it("re-inviting never changes roles", async () => {
+    const { user: ed } = await addUser(admin(), { name: "ed", roles: { "*": "editor" } });
     await createKey(admin(), "ed");
 
     const a = await inviteUser(mgr(), { user: "ed" });
-    expect(a.user).toMatchObject({ id: ed.id, role: "editor" });
+    expect(a.user).toMatchObject({ id: ed.id, roles: { "*": "editor" } });
     expect(await activeKeys(ed.id)).toHaveLength(2);
     expect(a.invitation).toContain("as ed (editor)");
 
-    const b = await inviteUser(mgr(), { user: "ED", role: "editor" });
-    expect(b.user).toMatchObject({ id: ed.id, role: "editor" });
+    const b = await inviteUser(mgr(), { user: "ED", roles: { "*": "editor" } });
+    expect(b.user).toMatchObject({ id: ed.id, roles: { "*": "editor" } });
     expect(await activeKeys(ed.id)).toHaveLength(3);
-
-    const before = await snapshot();
-    await expect(inviteUser(mgr(), { user: "ed", role: "manager" })).rejects.toMatchObject({
-      code: "conflict", message: 'User "ed" is already an editor',
-      hint: "Re-inviting never changes a role: change it with update_user (CLI: femtocms users set-role ed manager).",
-    });
-    await addUser(admin(), { name: "Cam Sato", role: "contributor" });
-    await expect(inviteUser(mgr(), { user: "Cam Sato", role: "editor" })).rejects.toMatchObject({
-      code: "conflict", message: 'User "Cam Sato" is already a contributor',
-      hint: 'Re-inviting never changes a role: change it with update_user (CLI: femtocms users set-role "Cam Sato" editor).',
-    });
-    expect(await activeKeys(ed.id)).toHaveLength(3);
-    expect((await snapshot()).keys).toEqual(before.keys);
-    expect(await findUser(admin(), "ed")).toMatchObject({ role: "editor" });
 
     const c = await inviteUser(mgr(), { user: ed.id, replace: true });
     expect(await activeKeys(ed.id)).toEqual([c.keyId]);
@@ -123,43 +109,71 @@ describe("inviteUser", () => {
     expect(await activeKeys(ed.id)).toEqual([c.keyId]);
   });
 
-  it("inviting a removed user restores them with a new invitation", async () => {
-    const { user: cc } = await addUser(admin(), { name: "cc", role: "contributor" });
+  it("re-inviting with other roles is a conflict", async () => {
+    await addUser(admin(), { name: "ed", roles: { "*": "editor" } });
+    await addUser(admin(), { name: "Cam Sato", roles: { news: "contributor" } });
+    const before = await snapshot();
+    await expect(inviteUser(mgr(), { user: "ed", roles: { "*": "manager" } })).rejects.toMatchObject({
+      code: "conflict", message: 'User "ed" already has other roles',
+      hint: "Re-inviting never changes roles: change them with update_user (CLI: femtocms users update ed --roles <table>).",
+    });
+    await expect(inviteUser(mgr(), { user: "Cam Sato", roles: { news: "contributor", column: "contributor" } })).rejects.toMatchObject({
+      code: "conflict", message: 'User "Cam Sato" already has other roles',
+      hint: 'Re-inviting never changes roles: change them with update_user (CLI: femtocms users update "Cam Sato" --roles <table>).',
+    });
+    expect(await snapshot()).toEqual(before);
+    // The same table in another key order is the same roles.
+    await addUser(admin(), { name: "mixed", roles: { "*": "reader", news: "editor" } });
+    expect((await inviteUser(mgr(), { user: "mixed", roles: { news: "editor", "*": "reader" } })).user.roles).toEqual({ "*": "reader", news: "editor" });
+  });
+
+  it("invite_user restores a removed user with their stored table when roles is left out", async () => {
+    const { user: cc } = await addUser(admin(), { name: "cc", roles: { news: "contributor", column: "editor" } });
     const old = await createKey(admin(), "cc");
     await removeUser(admin(), "cc");
 
     const r = await inviteUser(mgr(), { user: "cc" });
-    expect(r.user).toEqual({ ...cc, role: "editor", removedAt: null });
+    expect(r.user).toEqual({ ...cc, removedAt: null });
     expect(await activeKeys(cc.id)).toEqual([r.keyId]);
-    expect(r.invitation).toContain("as cc (editor)");
+    expect(r.invitation).toContain("as cc (editor in column; contributor in news)");
     await expect(resolveCaller(env, `Bearer ${old.key}`)).rejects.toMatchObject({ code: "unauthorized" });
     expect(await resolveCaller(env, `Bearer ${await exchange(r.invitation)}`)).toMatchObject({ role: "editor" });
+
+    // roles given replaces the stored table.
+    await removeUser(admin(), "cc");
+    expect((await inviteUser(mgr(), { user: "cc", roles: { news: "editor" } })).user.roles).toEqual({ news: "editor" });
+    // A stored table the caller may not give is refused like a given one, and nothing is written.
+    await addUser(admin(), { name: "svc", roles: { "*": "reader", news: "editor" } });
+    await removeUser(admin(), "svc");
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"admin"}' WHERE name = 'svc'`).run();
+    const before = await snapshot();
+    await expect(inviteUser(mgr(), { user: "svc" })).rejects.toMatchObject(ADMIN_TARGET);
+    expect(await snapshot()).toEqual(before);
   });
 
-  it("inviting with collections, an expiry and limits scopes the user and limits the new key", async () => {
-    const r = await inviteUser(mgr(), { user: "hana", role: "contributor", collections: ["news", "news", "events"], expiresAt: "2999-01-01", limits: ["5/minute", "100/day"] });
-    expect(r.user).toMatchObject({ role: "contributor", collections: ["news", "events"] });
+  it("the note names the table and keeps the line of the strongest role", async () => {
+    const r = await inviteUser(mgr(), { user: "hanako", roles: { news: "editor" } });
+    expect(r.invitation.split("\n")[0]).toBe(`You are invited to the femtocms CMS "${env.SITE_NAME}", as hanako (editor in news).`);
+    expect(r.invitation).toContain("Editors write, publish and unpublish entries.");
+  });
+
+  it("inviting with roles, an expiry and limits sets the table and limits the new key", async () => {
+    const r = await inviteUser(mgr(), { user: "hana", roles: { news: "contributor", events: "contributor" }, expiresAt: "2999-01-01", limits: ["5/minute", "100/day"] });
+    expect(r.user).toMatchObject({ roles: { events: "contributor", news: "contributor" } });
     expect(await env.DB.prepare("SELECT limits, expires_at FROM keys WHERE id = ?").bind(r.keyId).first()).toEqual({
       limits: '[{"count":5,"per":"minute"},{"count":100,"per":"day"}]', expires_at: "2999-01-02T00:00:00.000Z",
     });
     // A ticket lasts seven days, or until the key's expiry when that is sooner: here seven days.
     expect(Date.parse(await untilOf(r.keyId)) - Date.now()).toBeGreaterThan(6.9 * 86_400_000);
-    // The same scope again is fine; another one is not (update_user changes it), and nothing is written.
-    const again = await inviteUser(mgr(), { user: "hana", collections: ["events", "news"] }).catch((e: unknown) => e);
-    expect(again).toMatchObject({ code: "conflict", hint: expect.stringContaining("update_user") });
-    expect((await inviteUser(mgr(), { user: "hana", collections: ["news", "events"] })).user.collections).toEqual(["news", "events"]);
-    expect(await activeKeys(r.user.id)).toHaveLength(2);
-    // A removed user comes back with the scope given, or the stored one.
-    await removeUser(admin(), "hana");
-    expect((await inviteUser(mgr(), { user: "hana" })).user.collections).toEqual(["news", "events"]);
+    expect(await activeKeys(r.user.id)).toHaveLength(1);
   });
 
-  it("an invite with a bad scope, expiry or limits, or a scope on a manager, writes nothing", async () => {
+  it("an invite with bad roles, expiry or limits writes nothing", async () => {
     const before = await snapshot();
     for (const input of [
-      { user: "newbie", collections: [] },
-      { user: "newbie", collections: ["Bad Name"] },
-      { user: "newbie", role: "manager", collections: ["news"] },
+      { user: "newbie", roles: {} },
+      { user: "newbie", roles: { "Bad Name": "editor" } },
+      { user: "newbie", roles: { "*": "manager", news: "editor" } },
       { user: "newbie", expiresAt: "yesterday" },
       { user: "newbie", expiresAt: "2020-01-01" },
       { user: "newbie", limits: ["lots"] },
@@ -171,7 +185,7 @@ describe("inviteUser", () => {
   });
 
   it("a refused invite writes nothing", async () => {
-    await addUser(admin(), { name: "oldadm", role: "admin" });
+    await addUser(admin(), { name: "oldadm", roles: { "*": "admin" } });
     await removeUser(admin(), "oldadm");
     await seedUser("u_web", "web", "reader");
     await createKey(admin(), "web");
@@ -179,16 +193,17 @@ describe("inviteUser", () => {
     const before = await snapshot();
 
     for (const [ctx, input, refusal] of [
-      [mgr(), { user: "newbie", role: "admin" }, cannotGive("admin")],
-      [mgr(), { user: "newbie", role: "reader" }, cannotGive("reader")],
+      [mgr(), { user: "newbie", roles: { "*": "admin" } }, cannotGive("admin")],
+      [mgr(), { user: "newbie", roles: { "*": "reader" } }, cannotGive("reader")],
       [mgr(), { user: "owner" }, ADMIN_TARGET],
-      [mgr(), { user: "u_owner", role: "editor" }, ADMIN_TARGET],
+      [mgr(), { user: "u_owner", roles: { "*": "editor" } }, ADMIN_TARGET],
       [mgr(), { user: "oldadm" }, ADMIN_TARGET],
       [mgr(), { user: "web" }, READER_TARGET],
-      [mgr(), { user: "web", role: "editor", replace: true }, READER_TARGET],
-      [admin(), { user: "svc", role: "reader" }, isReader("svc")],
+      [mgr(), { user: "web", roles: { "*": "editor" }, replace: true }, READER_TARGET],
+      [admin(), { user: "svc", roles: { "*": "reader" } }, isReader("svc")],
+      [admin(), { user: "svc", roles: { news: "reader", "*": "visitor" } }, { code: "validation_failed" }],
       [admin(), { user: "web" }, isReader("web")],
-      [admin(), { user: "form", role: "submitter" }, isSubmitter("form")],
+      [admin(), { user: "form", roles: { inquiries: "submitter" } }, isSubmitter("form")],
       [mgr(), { user: "newbie", label: "x".repeat(65) }, { code: "validation_failed" }],
       [mgr(), { user: 7 }, { code: "validation_failed" }],
       [userCtx("editor", "u_ed", "ed"), { user: "newbie" }, { code: "forbidden", hint: "Ask a manager or admin to do this." }],
@@ -196,6 +211,6 @@ describe("inviteUser", () => {
       await expect(inviteUser(ctx, input), JSON.stringify(input)).rejects.toMatchObject(refusal);
       expect(await snapshot(), JSON.stringify(input)).toEqual(before);
     }
-    expect(await findUser(admin(), "oldadm")).toMatchObject({ role: "admin", removedAt: expect.any(String) });
+    expect(await findUser(admin(), "oldadm")).toMatchObject({ roles: { "*": "admin" }, removedAt: expect.any(String) });
   });
 });

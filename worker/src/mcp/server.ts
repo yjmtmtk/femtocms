@@ -17,7 +17,6 @@ import {
 import { FemtoError } from "../core/errors";
 import { checkMessage } from "../core/message";
 import { getRevision, listRevisions } from "../core/revisions";
-import { USER_ROLES, type UserRole } from "../core/roles";
 import { assertRoleIn } from "../core/role-table";
 import { scopeOf } from "../core/scope";
 import { checkUploadSource, decodeBase64, listMedia, MAX_MEDIA_LIMIT, updateMedia, uploadMediaBase64 } from "../core/media";
@@ -175,10 +174,10 @@ const unpublishAt = z.string().nullable().optional().describe(
 /** A key's where rule, for invite_user and create_child_key (each describes it its own way). */
 const whereRule = z.strictObject({ ip: z.array(z.string()).optional(), host: z.array(z.string()).optional() });
 // No tool over MCP gives the submitter role (a submitter's key is a public form key, set up with the CLI or the HTTP API).
-const userRole = z.enum(USER_ROLES.filter((r) => r !== "submitter") as [UserRole, ...UserRole[]]);
+/** A role table as the people tools take it: no tool gives submitter (the CLI or the HTTP API does). */
+const roleTable = z.record(z.string(), z.enum(["admin", "manager", "editor", "contributor", "reader", "visitor"]));
 /** How far the people tools reach for a manager and a child key; the same text for a root and a child key of one role. */
 const CHILD_REACH = "A manager, or any session that holds a child key (one connected through a sign-in page does),";
-const collectionScope = "The collections the user is limited to (a list of collection names, such as [\"news\", \"events\"]); an editor or contributor may be, a manager never. ";
 
 function registerCollectionTools(server: McpServer, ctx: Ctx, rights: McpRights): void {
   server.registerTool("list_collections", {
@@ -748,25 +747,22 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
 
   server.registerTool("list_users", {
     description:
-      "List every user of this site, removed ones too (removedAt set): id, name, role, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access (collections is the list a user is limited to, null for the whole site).",
+      "List every user of this site, removed ones too (removedAt set): id, name, roles, canInvite, invitedBy, createdAt, removedAt. Admins, readers and submitters are listed too, so you can see who has access. roles maps collection names (and \"*\" for every other collection) to the user's role there; canInvite says whether they may invite people; invitedBy is the id of the user who invited them, or null.",
     annotations: READ,
   }, () => run(async () => ({ items: await listUsers(ctx) })));
 
   registerWrite(server, ctx, "invite_user", {
     description:
-      "Give a person access: creates the user when the name is new (role defaults to editor), brings back a removed user of that name, or gives an active user a new invitation (their role never changes here; use update_user). " +
+      "Give a person access: creates the user when the name is new (roles default to {\"*\": \"editor\"}), brings back a removed user of that name (with their roles as they were, unless roles is given), or gives an active user a new invitation (their roles never change here; use update_user). " +
       "Returns { user, keyId, invitation }: invitation is a short note with a one-time invitation for that person (not a key: they exchange it once, within 7 days, for their own key); send it only to them. " +
-      "collections limits a new or restored user to those collections; expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
+      "expiresAt and limits (such as [\"5/minute\", \"100/day\"]) go to the new key, and a key that has limits or an expiry cannot invite. " +
       `${CHILD_REACH} invites only managers, editors and contributors; an admin's own key also invites admins. Readers and submitters are never invited (the CLI or the HTTP API sets them up).`,
     inputSchema: {
       user: z.string().describe("The person's name (a new name creates the user), or the name or id (u_...) of an existing user."),
-      role: userRole.optional().describe(
-        "Role of a new or restored user. Default editor. For an active user, leave it out or give their current role: re-inviting never changes a role.",
+      roles: roleTable.optional().describe(
+        "Roles of a new or restored user, such as {\"*\": \"editor\"} or {\"news\": \"editor\", \"column\": \"contributor\"}. For an active user, leave it out or give their current roles: re-inviting never changes roles.",
       ),
       label: z.string().optional().describe("What the key is for, e.g. \"claude.ai\" (at most 64 characters). Optional."),
-      collections: z.array(z.string()).optional().describe(
-        "Limit a new or restored user to these collections (a list of collection names, such as [\"news\", \"events\"]); leave out for the whole site. An active user's scope never changes here; use update_user.",
-      ),
       expiresAt: z.string().optional().describe("When the new key stops working: a date (ends that UTC day) or a date-time with a zone, in the future. Leave out for a key that never expires."),
       limits: z.array(z.string()).optional().describe("Write limits of the new key, such as [\"5/minute\", \"100/day\"] (per: minute, hour, day, month or year; up to three). Leave out for none."),
       where: whereRule.optional().describe(
@@ -782,17 +778,14 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
 
   registerWrite(server, ctx, "update_user", {
     description:
-      `Rename a user, change their role and/or the collections they are limited to. ${CHILD_REACH} changes only managers, editors and contributors and gives only those roles; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).`,
+      `Rename a user and/or replace their roles (the whole table). ${CHILD_REACH} changes only managers and users with a contributor or editor entry, and gives only those; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).`,
     inputSchema: {
       user: userRef,
-      role: userRole.optional().describe("The new role."),
+      roles: roleTable.optional().describe("The new roles, replacing the whole table, such as {\"*\": \"reader\", \"news\": \"editor\"}. Leave out to keep the current ones."),
       name: z.string().optional().describe("The new name (unique in any case)."),
-      collections: z.array(z.string()).nullable().optional().describe(
-        collectionScope + "null removes the limit (the whole site; a manager always has it). Leave out to keep the current ones.",
-      ),
     },
     annotations: DESTRUCTIVE,
-  }, async ({ user, role, name, collections }, ctx) => ({ user: await updateUser(ctx, user, { role, name, collections }) }));
+  }, ({ user, roles, name }, ctx) => updateUser(ctx, user, { roles, name }));
 
   registerWrite(server, ctx, "remove_user", {
     description:

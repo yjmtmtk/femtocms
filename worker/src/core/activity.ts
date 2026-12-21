@@ -7,7 +7,7 @@ import { entryTitle } from "./revisions";
 import { canManagePeople } from "./roles";
 import { collectionsAtLeast } from "./role-table";
 import type { Status } from "./types";
-import { findUser, inReachSql, userNotFound } from "./users";
+import { findUser, reachSql, userNotFound } from "./users";
 import { ISO_RE, validDatePrefix } from "./validate";
 
 /**
@@ -268,7 +268,8 @@ export async function listActivity(
   /** A read by branches (a table without "*"): their union finds the page's ids. */
   let union: string[] | null = null;
   if (canManagePeople(ctx.role)) {
-    const reach = inReachSql(ctx, "u");
+    // A manager's reach (an admin's child key's too) binds nothing, so it can sit beside the numbered parameters.
+    const reach = reachSql(ctx, "u").sql;
     if (reach !== "") {
       const callerInReach = `EXISTS (SELECT 1 FROM users u WHERE u.id = a.user_id${reach})`;
       keyId = `CASE WHEN ${callerInReach} THEN a.key_id END`;

@@ -712,9 +712,9 @@ describe("own child keys", () => {
     const ctx = userCtx("editor", "u_hana", "hana");
     ctx.key = { id: info.id, connection: "k", rootId: info.id, limits: null, where: null, expiresAt: null, hash: await hashKey(key) };
     const CHANGED = { code: "conflict", message: `Key "${info.id}" changed while this ran`, hint: "Try again." };
-    await env.DB.prepare("UPDATE users SET role = 'reader' WHERE id = 'u_hana'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"reader"}' WHERE id = 'u_hana'`).run();
     await expect(createChildKey(ctx, { label: "x" })).rejects.toMatchObject(CHANGED);
-    await env.DB.prepare("UPDATE users SET role = 'editor' WHERE id = 'u_hana'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"editor"}' WHERE id = 'u_hana'`).run();
     await env.DB.prepare("UPDATE keys SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").bind(info.id).run();
     await expect(createChildKey(ctx, { label: "x" })).rejects.toMatchObject(CHANGED);
     await env.DB.prepare("UPDATE keys SET expires_at = NULL, revoked_at = ? WHERE id = ?").bind(NOW, info.id).run();

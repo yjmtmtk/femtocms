@@ -8,8 +8,8 @@ import {
 } from "./key-format";
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { expiredAt, whereOf } from "./key-auth";
-import { OWNER_ID, canManagePeople, type UserRole } from "./roles";
-import { assertInReach, changedMeanwhile, findUser, inReachSql, userNotFound, type UserInfo } from "./users";
+import { OWNER_ID, canManagePeople, topRole, type RoleTable } from "./roles";
+import { assertInReach, changedMeanwhile, findUser, reachSql, staffSql, submitterSql, userNotFound, type UserInfo } from "./users";
 import { allows, parseWhere, within, type WhereRule } from "./where";
 
 export interface KeyInfo {
@@ -49,7 +49,7 @@ export interface KeyInfo {
 }
 
 interface KeyRow {
-  id: string; user_id: string; user_name: string; user_role: UserRole; prefix: string; label: string | null;
+  id: string; user_id: string; user_name: string; user_roles: string; user_invited_by: string | null; prefix: string; label: string | null;
   created_at: string; last_used_at: string | null; revoked_at: string | null;
   parent_key_id: string | null; client_id: string | null; expires_at: string | null; limits: string | null; counts: string;
   where_rule: string | null; refused_at: string | null; ticketed: number; ticket_until: string | null;
@@ -57,7 +57,7 @@ interface KeyRow {
 
 // `counts` holds the counter rows of the key's root key (its own id, or its parent's), so a list reads them in the same query.
 const SELECT =
-  "SELECT k.id, k.user_id, u.name AS user_name, u.role AS user_role, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id, " +
+  "SELECT k.id, k.user_id, u.name AS user_name, u.roles AS user_roles, u.invited_by AS user_invited_by, k.prefix, k.label, k.created_at, k.last_used_at, k.revoked_at, k.parent_key_id, k.client_id, " +
   "k.expires_at, k.limits, (SELECT json_group_array(json_object('per', c.per, 'start', c.window_start, 'count', c.count)) FROM key_counts c " +
   "WHERE c.key_id = COALESCE(k.parent_key_id, k.id)) AS counts, " +
   "k.where_rule, k.refused_at, k.ticket_hash IS NOT NULL AS ticketed, k.ticket_until " +
@@ -82,6 +82,11 @@ const toInfo = (r: KeyRow, now: Date): KeyInfo => {
   };
 };
 
+/** The user of a key row, as the reach checks take it. */
+const rowUser = (r: KeyRow) => ({ id: r.user_id, name: r.user_name, roles: JSON.parse(r.user_roles) as RoleTable, invitedBy: r.user_invited_by });
+
+const isSubmitter = (roles: RoleTable) => topRole(roles) === "submitter";
+
 /** Whether the caller may add, change or revoke keys of `userId`: only the owner touches the owner's keys (keys create and import). */
 export const mayManageKeysOf = (ctx: Ctx, userId: string): boolean => userId !== OWNER_ID || ctx.user?.id === OWNER_ID;
 
@@ -100,13 +105,13 @@ const noSuchUser = (ref: string, removed: UserInfo | null) =>
  * What the limit rules say of a key's limits (keys create and import): `owner` when the owner's key has limits (it may have
  * none), `submitter` when a submitter's key has none (it needs some), else null.
  */
-export function keyLimitsProblem(user: { id: string; role?: UserRole }, limits: KeyLimit[] | null): "owner" | "submitter" | null {
+export function keyLimitsProblem(user: { id: string; roles?: RoleTable }, limits: KeyLimit[] | null): "owner" | "submitter" | null {
   if (user.id === OWNER_ID) return limits !== null ? "owner" : null;
-  return user.role === "submitter" && limits === null ? "submitter" : null;
+  return user.roles !== undefined && isSubmitter(user.roles) && limits === null ? "submitter" : null;
 }
 
 /** The limits of a new key: the given ones, else a submitter's defaults; none for the owner, whose keys cannot have any. */
-function limitsForNewKey(given: KeyLimit[] | null, user: { id: string; role: UserRole }): KeyLimit[] | null {
+function limitsForNewKey(given: KeyLimit[] | null, user: { id: string; roles: RoleTable }): KeyLimit[] | null {
   const problem = keyLimitsProblem(user, given);
   if (problem === "owner") {
     throw new FemtoError("bad_request", "The owner's keys cannot have write limits", {
@@ -173,8 +178,9 @@ export function checkedKeyLabel(label: unknown): string | null {
   return checked.label;
 }
 
-/** What an invitation can be made for: a person who can use MCP. A reader or a submitter has no handover message. */
-export function assertInvitableRole(name: string, role: UserRole): asserts role is Exclude<UserRole, "reader" | "submitter"> {
+/** What an invitation can be made for: a person who can use MCP (a table whose strongest role is staff). A reader or a submitter has no handover message. */
+export function assertInvitable(name: string, roles: RoleTable): void {
+  const role = topRole(roles);
   if (role === "reader") {
     throw new FemtoError("bad_request", `${name} is a reader, and readers cannot use MCP, so there is no handover message`, {
       hint: "Use this key on a server and read through the HTTP API.",
@@ -241,7 +247,7 @@ export async function createKey(
         hint: "The owner's keys come from femtocms deploy, or from keys create without --invite.",
       });
     }
-    assertInvitableRole(user.name, user.role);
+    assertInvitable(user.name, user.roles);
   }
   assertOwnerKeyAccess(ctx, user.id);
   if (opts?.replace && user.id === ctx.user?.id) assertNotShutOut(ctx, where);
@@ -266,20 +272,21 @@ export async function createKey(
   const ticketUntil = !invitation ? null : expiresAt !== null && expiresAt < week ? expiresAt : week;
   // Inserted only while the user is still active (and, for a manager, still in reach), so a concurrent removal or
   // promotion cannot leave it a fresh key. Also only while the user is a submitter exactly when it was when the limits were
-  // chosen: a role change to or from submitter that landed meanwhile would otherwise leave a key without a submitter's
+  // chosen: a table change to or from submitter that landed meanwhile would otherwise leave a key without a submitter's
   // default limits, or a non-submitter's key (one that reads drafts) where a submitter's was meant.
+  const reach = reachSql(ctx);
   const insert = ctx.db
     .prepare(
       `INSERT INTO keys (id, user_id, hash, prefix, label, created_at, expires_at, limits, where_rule${invitation ? ", ticket_hash, ticket_until" : ""}) ` +
         `SELECT ?, id, ?, ?, ?, ?, ?, ?, ?${invitation ? ", ?, ?" : ""} FROM users ` +
-        `WHERE id = ? AND removed_at IS NULL${inReachSql(ctx)} AND (role = 'submitter') = ?` +
+        `WHERE id = ? AND removed_at IS NULL${reach.sql} AND (${submitterSql("users")}) = ?` +
         // An expiring owner key only while another key of the owner has no expiry (the revoke guard keeps that one).
         (expiresAt !== null && user.id === OWNER_ID ? OPEN_OWNER_KEY_SQL : ""),
     )
     .bind(
       id, secretHash, prefix, label, createdAt, expiresAt, limits && JSON.stringify(limits), where && JSON.stringify(where),
       ...(invitation ? [secretHash, ticketUntil] : []),
-      user.id, user.role === "submitter" ? 1 : 0,
+      user.id, ...reach.binds, isSubmitter(user.roles) ? 1 : 0,
     );
   // Right after the insert it guards; `revoked` counts the keys the replace below will revoke (it guards by state).
   const revoked = opts?.replace ? ", 'revoked', (SELECT COUNT(*) FROM keys WHERE user_id = u.id AND id != ? AND revoked_at IS NULL)" : "";
@@ -305,11 +312,11 @@ export async function createKey(
   }
   const [inserted] = await ctx.db.batch(statements);
   if (inserted!.meta.changes === 0) {
-    // Removed meanwhile, or its role changed out of a manager's reach, or to or from submitter.
+    // Removed meanwhile, or its table changed out of a manager's reach, or to or from submitter.
     const now = await findUser(ctx, user.id);
     if (now && now.removedAt === null) {
       assertInReach(ctx, now);
-      if ((now.role === "submitter") !== (user.role === "submitter")) {
+      if (isSubmitter(now.roles) !== isSubmitter(user.roles)) {
         throw changedMeanwhile(now);
       }
       if (user.id === OWNER_ID && expiresAt !== null) throw ownerNeedsOpenKey("Create a key without an expiry first.");
@@ -340,13 +347,14 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
     return listOwnKeys(ctx);
   }
   requireKeyManager(ctx);
-  const where = `WHERE 1 = 1${inReachSql(ctx, "u")}`;
-  let stmt = ctx.db.prepare(`${SELECT} ${where} ORDER BY k.created_at DESC, k.rowid DESC`);
+  const reach = reachSql(ctx, "u");
+  const where = `WHERE 1 = 1${reach.sql}`;
+  let stmt = ctx.db.prepare(`${SELECT} ${where} ORDER BY k.created_at DESC, k.rowid DESC`).bind(...reach.binds);
   if (userRef !== undefined) {
     const user = await findUser(ctx, userRef);
     if (!user) throw userNotFound(userRef);
     assertInReach(ctx, user);
-    stmt = ctx.db.prepare(`${SELECT} ${where} AND k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(user.id);
+    stmt = ctx.db.prepare(`${SELECT} ${where} AND k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(...reach.binds, user.id);
   }
   const { results } = await stmt.all<KeyRow>();
   const now = ctx.now();
@@ -377,7 +385,7 @@ const keyNotFound = (id: string) => new FemtoError("not_found", `Key "${id}" not
 /** The checks of a rule change that read the key: found, in reach, the owner's only by the owner, a root key (an own child key's rule is set when it is made), not revoked. */
 function assertRuleChangeable(ctx: Ctx, id: string, row: KeyRow | null): asserts row is KeyRow {
   if (!row) throw keyNotFound(id);
-  assertInReach(ctx, { id: row.user_id, role: row.user_role });
+  assertInReach(ctx, rowUser(row));
   assertOwnerKeyAccess(ctx, row.user_id);
   if (row.parent_key_id !== null && row.client_id === null) {
     throw new FemtoError("bad_request", "A child key's own rule is set when it is made", {
@@ -417,13 +425,14 @@ export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, 
   assertWithinCaller(ctx, rule);
   if (id === ctx.key?.rootId) assertNotShutOut(ctx, rule);
 
+  const reach = reachSql(ctx);
   const [res] = await ctx.db.batch([
     ctx.db
       .prepare(
         "UPDATE keys SET where_rule = ? WHERE id = ? AND revoked_at IS NULL AND parent_key_id IS NULL " +
-          `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
+          `AND user_id IN (SELECT id FROM users WHERE 1 = 1${reach.sql})`,
       )
-      .bind(rule && JSON.stringify(rule), id),
+      .bind(rule && JSON.stringify(rule), id, ...reach.binds),
     // Right after the update it guards.
     ...logSelect(
       ctx,
@@ -453,13 +462,14 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   requireKeyManager(ctx);
   const existing = await fetchKey(ctx, id);
   if (!existing) throw keyNotFound(id);
-  assertInReach(ctx, { id: existing.user_id, role: existing.user_role });
+  assertInReach(ctx, rowUser(existing));
   assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing, ctx.now());
+  const reach = reachSql(ctx);
   return revokeRow(ctx, id, {
-    sql: `AND user_id IN (SELECT id FROM users WHERE 1 = 1${inReachSql(ctx)})`,
-    binds: [],
-    refused: (after) => assertInReach(ctx, { id: after.user_id, role: after.user_role }), // promoted out of a manager's reach meanwhile
+    sql: `AND user_id IN (SELECT id FROM users WHERE 1 = 1${reach.sql})`,
+    binds: reach.binds,
+    refused: (after) => assertInReach(ctx, rowUser(after)), // promoted out of a manager's reach meanwhile
   });
 }
 
@@ -628,7 +638,7 @@ export async function createChildKey(
           "SELECT ?, u.id, ?, ?, ?, ?, k.id, NULL, COALESCE(?, k.expires_at), k.limits, ? FROM keys k JOIN users u ON u.id = k.user_id " +
           // The parent's secret is the one the caller sent: a rotation that landed meanwhile (its old secret is a leaked one) inserts nothing.
           "WHERE k.id = ? AND k.hash = ? AND k.parent_key_id IS NULL AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL " +
-          "AND u.role NOT IN ('reader', 'submitter') AND (k.expires_at IS NULL OR k.expires_at > ?)",
+          `AND ${staffSql("u")} AND (k.expires_at IS NULL OR k.expires_at > ?)`,
       )
       .bind(id, await hashKey(key), prefix, label, createdAt, expiresAt, where && JSON.stringify(where), ctx.key.id, parentHash, createdAt),
     // Right after the insert it guards; the rule is in the detail only when the child has one.

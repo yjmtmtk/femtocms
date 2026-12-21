@@ -323,7 +323,7 @@ describe("upload sessions", () => {
     const editor = await userKey("editor", "ed");
     const s = await json(await postJson("/api/media/uploads", { filename: "b.txt", size: 3, replace: m.id }, editor));
     await call("PUT", `/api/media/uploads/${s.uploadId}/parts/1`, { key: editor, body: "two" });
-    expect((await call("PATCH", "/api/users/ed", { body: JSON.stringify({ role: "contributor" }), headers: { "Content-Type": "application/json" } })).status).toBe(200);
+    expect((await call("PATCH", "/api/users/ed", { body: JSON.stringify({ roles: { "*": "contributor" } }), headers: { "Content-Type": "application/json" } })).status).toBe(200);
     const res = await call("POST", `/api/media/uploads/${s.uploadId}/complete`, { key: editor });
     expect(res.status).toBe(403);
     expect(await (await SELF.fetch(m.stableUrl)).text()).toBe("one");

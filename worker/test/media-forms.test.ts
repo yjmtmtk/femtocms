@@ -163,7 +163,7 @@ describe("staff uploads", () => {
     expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=applications", sam, PDF)).status).toBe(201);
     expect((await upload("/api/media?filename=cv.pdf&for=applications.cv&private=quotes", sam, PDF)).status).toBe(400);
     await createCollection(ctxOf("owner"), { name: "board", public: true, fields: [{ name: "att", type: "file", maxSize: 1000 }] });
-    await updateUser(ctxOf("owner"), "u_sam", { collections: ["applications", "board"] });
+    await updateUser(ctxOf("owner"), "u_sam", { roles: { applications: "submitter", board: "submitter" } });
     const before = await snapshot();
     const pubForm = await upload("/api/media?filename=a.pdf&for=board.att", sam, PDF);
     expect(pubForm.status).toBe(403);
@@ -193,14 +193,14 @@ describe("staff uploads", () => {
     const sae = await key("sae");
     const { uploadId } = await json(await api("POST", "/api/media/uploads", { key: sae, body: { filename: "a.pdf", size: 3, private: "applications" } }));
     await SELF.fetch(`https://cms.test/api/media/uploads/${uploadId}/parts/1`, { method: "PUT", headers: { Authorization: `Bearer ${sae}` }, body: new Uint8Array([1, 2, 3]) });
-    await updateUser(ctxOf("owner"), "u_sae", { collections: ["quotes"] });
+    await updateUser(ctxOf("owner"), "u_sae", { roles: { quotes: "editor" } });
     const before = await snapshot();
     const done = await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: sae });
     expect(done.status).toBe(403);
     expect((await json(done)).error.message).toBe('This key has no role in "applications"');
     await unchanged(before);
     // Back in its scope, the same session completes.
-    await updateUser(ctxOf("owner"), "u_sae", { collections: ["applications"] });
+    await updateUser(ctxOf("owner"), "u_sae", { roles: { applications: "editor" } });
     const ok = await api("POST", `/api/media/uploads/${uploadId}/complete`, { key: sae });
     expect(ok.status).toBe(200);
     expect(await mediaRow((await json(ok)).id)).toMatchObject({ collection: "applications" });
@@ -368,7 +368,7 @@ describe("submitter uploads", () => {
     await privateSite();
     const sam = await submitterKey();
     // A submitter in `quotes` too, whose `pdf` has no maxSize.
-    expect((await api("PATCH", "/api/users/sam", { key: K, body: { collections: ["applications", "quotes"] } })).status).toBe(200);
+    expect((await api("PATCH", "/api/users/sam", { key: K, body: { roles: { applications: "submitter", quotes: "submitter" } } })).status).toBe(200);
     const before = await snapshot();
     const res = await upload("/api/media?filename=q.pdf&for=quotes.pdf", sam, PDF);
     expect(res.status).toBe(403);
@@ -472,7 +472,7 @@ describe("orphan sweep", () => {
     await privateSite();
     // A staff user uploads a private file, is later changed to a submitter, and the file ages past an hour.
     const mine = await uploadAs("u_hanako", { private: "applications", hoursAgo: 3 });
-    await env.DB.prepare("UPDATE users SET role = 'submitter' WHERE id = 'u_hanako'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"applications":"submitter"}' WHERE id = 'u_hanako'`).run();
     expect(await sweepOrphanUploads(owner())).toEqual([]);
     await submitUpload(await submitterKey()); // a form upload sweeps too
     expect((await pruneMedia(owner(), { apply: true })).swept).toEqual([]);
@@ -481,7 +481,7 @@ describe("orphan sweep", () => {
     expect(await env.MEDIA.head(r2Key(mine))).not.toBeNull();
     // The other way: a form upload stays one when its uploader becomes staff, and is swept.
     const forms = await form(3);
-    await env.DB.prepare("UPDATE users SET role = 'editor' WHERE id = 'u_sam'").run();
+    await env.DB.prepare(`UPDATE users SET roles = '{"*":"editor"}' WHERE id = 'u_sam'`).run();
     expect(await sweepOrphanUploads(owner())).toEqual([forms]);
   });
 

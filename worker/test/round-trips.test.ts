@@ -102,6 +102,16 @@ describe("D1 round trips per request", () => {
     expect(counter.calls).toHaveLength(2);
   });
 
+  it("a key with a role table authenticates in the same round trips", async () => {
+    await seed("POST", "/api/users", { name: "pat", roles: { "*": "reader", products: "editor" } });
+    const { key } = (await seed("POST", "/api/users/pat/keys")) as unknown as { key: string };
+    await env.DB.prepare("UPDATE keys SET last_used_at = ?").bind(new Date().toISOString()).run();
+    counter.calls.length = 0;
+    expect((await req("GET", `/api/products/${product}`, undefined, key)).status).toBe(200);
+    expect(counter.calls).toHaveLength(2);
+    expect(pending).toHaveLength(0);
+  });
+
   it("a public list makes 3", async () => {
     const res = await req("GET", "/api/products?limit=20", undefined, null);
     expect(res.status).toBe(200);

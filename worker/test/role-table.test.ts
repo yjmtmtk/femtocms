@@ -16,7 +16,7 @@ import { getUsage, pruneMedia } from "../src/core/media-usage";
 import { presentEntry, readCollectionEntries } from "../src/core/present";
 import { createPreviewUrl } from "../src/core/preview";
 import { getRevision, listRevisions } from "../src/core/revisions";
-import { assertRoleIn, collectionsAtLeast, publicMediaRole, readRoleIn, roleIn } from "../src/core/role-table";
+import { assertRoleIn, collectionsAtLeast, publicMediaRole, readRoleIn, restrictedNames, roleIn } from "../src/core/role-table";
 import { readStats } from "../src/core/stats";
 import { listTrash, restoreFromTrash, trashCollection, trashEntry } from "../src/core/trash";
 import { fixtures } from "./fixtures/images";
@@ -402,5 +402,59 @@ describe("per collection: media, trash, log", () => {
     expect(collections(b)).toContain("column");
     expect(collections(b)).toContain(null);
     for (const i of [...a, ...b]) expect([i.keyId, i.connection]).toEqual([null, null]);
+  });
+});
+
+describe("restricted collections (0.37.0)", () => {
+  const R = ["ledger"];
+  const thrown = (f: () => void) => { try { f(); } catch (x) { return x as FemtoError; } return null; };
+
+  it("restrictedNames reads the live restricted collections, sorted", async () => {
+    expect(await restrictedNames(admin())).toEqual([]);
+    await createCollection(admin(), { name: "hr", public: false, restricted: true, fields: title });
+    await updateCollection(admin(), "ledger", { restricted: true });
+    expect(await restrictedNames(admin())).toEqual(["hr", "ledger"]);
+    await trashCollection(admin(), "hr");
+    expect(await restrictedNames(admin())).toEqual(["ledger"]);
+  });
+
+  it('a "*" of reader, contributor or editor does not reach a restricted collection; a named entry, a manager and an admin do', async () => {
+    const t = userCtx({ "*": "editor" }, "u_t", "t", undefined, { restricted: R });
+    expect(t.user!.roles).toEqual({ "*": "editor", ledger: "visitor" });
+    expect(t.user!.storedRoles).toEqual({ "*": "editor" });
+    expect(t.user!.implicit).toEqual(["ledger"]);
+    expect([roleIn(t, "ledger"), readRoleIn(t, "ledger"), roleIn(t, "news")]).toEqual(["public", "public", "editor"]);
+    expect(collectionsAtLeast(t, "reader")).toEqual({ all: true, except: ["ledger"] });
+    expect(publicMediaRole(t)).toBe("editor");
+    const e = thrown(() => assertRoleIn(t, "ledger"))!;
+    expect([e.code, e.message, e.hint]).toEqual([
+      "forbidden", 'This key has no role in "ledger"',
+      '"ledger" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update t --roles ...,ledger=<role>).',
+    ]);
+    await expect(getCollection(t, "ledger")).rejects.toMatchObject({ code: "not_found" });
+    expect((await listCollections(t)).map((c) => c.name)).not.toContain("ledger");
+    await expect(createEntry(t, "ledger", { data: { title: "x" } })).rejects.toMatchObject({ code: "forbidden" });
+    const named = userCtx({ "*": "editor", ledger: "reader" }, "u_n", "n", undefined, { restricted: R });
+    expect([roleIn(named, "ledger"), named.user!.implicit]).toEqual(["reader", []]);
+    for (const who of ["manager", "admin"] as const) {
+      const m = userCtx(who, `u_${who}`, who, undefined, { restricted: R });
+      expect([roleIn(m, "ledger"), m.user!.implicit], who).toEqual([who, []]);
+    }
+    // A table without "*" is not expanded, and a context without a user keeps its own role.
+    expect(userCtx({ news: "editor" }, "u_a", "a", undefined, { restricted: R }).user!.roles).toEqual({ news: "editor" });
+    expect(roleIn(admin(), "ledger")).toBe("admin");
+  });
+
+  it("a child key's own table meets the user's table; it never invites", () => {
+    const c = userCtx({ "*": "editor" }, "u_c", "c", undefined, { keyRoles: { "*": "reader", news: "editor" }, canInvite: true });
+    expect(c.user!.roles).toEqual({ "*": "reader", news: "editor" });
+    expect(c.user!.storedRoles).toEqual({ "*": "editor" });
+    expect(c.user!.keyRoles).toEqual({ "*": "reader", news: "editor" });
+    expect([c.role, c.user!.role, c.user!.canInvite]).toEqual(["editor", "editor", false]);
+    const empty = userCtx({ news: "editor" }, "u_c", "c", undefined, { keyRoles: { blog: "editor" } });
+    expect([empty.user!.roles, empty.role]).toEqual([{}, "reader"]);
+    expect([roleIn(empty, "news"), roleIn(empty, "blog")]).toEqual(["public", "public"]);
+    expect(collectionsAtLeast(empty, "reader")).toEqual({ all: false, only: [] });
+    expect(publicMediaRole(empty)).toBeNull();
   });
 });

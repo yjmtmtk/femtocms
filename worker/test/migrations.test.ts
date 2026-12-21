@@ -693,8 +693,7 @@ describe("migrations", () => {
       env.DB.prepare("INSERT INTO collections (id, name, kind, public, fields, created_at, updated_at) VALUES ('c_news', 'news', 'list', 1, '[]', ?, ?)").bind(NOW, NOW),
       env.DB.prepare("INSERT INTO collections (id, name, kind, public, fields, created_at, updated_at) VALUES ('c_hr', 'hr-files', 'list', 0, '[]', ?, ?)").bind(NOW, NOW),
     ]);
-    const before = await resolveCaller(env, `Bearer ${KEY}`);
-    const childBefore = await resolveCaller(env, `Bearer ${KEY2}`);
+    // The key statement reads keys.roles and collections.restricted, so authentication is checked after the migration only.
     const rowBefore = (await env.DB.prepare("SELECT * FROM keys ORDER BY id").all()).results;
 
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
@@ -707,11 +706,12 @@ describe("migrations", () => {
     expect(await names("keys")).toEqual([{ name: "roles", type: "TEXT", notnull: 0 }]);
     const index = await env.DB.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'collections_restricted'").first<{ sql: string }>();
     expect(index?.sql).toContain("WHERE restricted = 1 AND deleted_at IS NULL");
-    // Every key row keeps its other columns; every existing key still authenticates as before.
+    // Every key row keeps its other columns; every existing key still authenticates as its user.
     const rowAfter = (await env.DB.prepare("SELECT * FROM keys ORDER BY id").all()).results.map(({ roles: _roles, ...r }) => r);
     expect(rowAfter).toEqual(rowBefore);
-    expect(await resolveCaller(env, `Bearer ${KEY}`)).toEqual(before);
-    expect(await resolveCaller(env, `Bearer ${KEY2}`)).toEqual(childBefore);
+    const owner = { role: "admin", user: { id: "u_owner", name: "owner" } };
+    expect(await resolveCaller(env, `Bearer ${KEY}`)).toEqual(owner);
+    expect(await resolveCaller(env, `Bearer ${KEY2}`)).toEqual(owner);
     // The column checks: restricted is 0 or 1; roles is NULL or a JSON object.
     await expect(env.DB.prepare("UPDATE collections SET restricted = 2").run()).rejects.toThrow(/CHECK/);
     await expect(env.DB.prepare("UPDATE keys SET roles = '[]'").run()).rejects.toThrow(/CHECK/);

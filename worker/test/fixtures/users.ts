@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { createCtx, type CallerKey, type Ctx } from "../../src/core/context";
 import { createKey } from "../../src/core/keys";
-import { legacyTable, rolesJson, topRole, type RoleTable, type UserRole } from "../../src/core/roles";
+import { effectiveTable, legacyTable, rolesJson, topRole, type RoleTable, type UserRole } from "../../src/core/roles";
 
 export const ORIGIN = "https://cms.test";
 
@@ -19,12 +19,20 @@ export function tableOf(who: UserRole | RoleTable, collections?: readonly string
   return typeof who === "string" ? legacyTable(who, collections ?? null) : who;
 }
 
-/** A context for this user (the row is not inserted; call seedUser for that): a role (with collections) or a role table. */
+/**
+ * A context for this user (the row is not inserted; call seedUser for that): a role (with collections) or a role table. Built
+ * as authentication builds it: `restricted` are the live restricted collections (none by default), `keyRoles` the calling
+ * key's own table (none by default); the context's table is the effective one (effectiveTable), the given one its stored table.
+ */
 export function userCtx(
-  who: UserRole | RoleTable, id: string, name: string, collections?: readonly string[] | null, opts?: { canInvite?: boolean },
+  who: UserRole | RoleTable, id: string, name: string, collections?: readonly string[] | null,
+  opts?: { canInvite?: boolean; restricted?: string[]; keyRoles?: RoleTable },
 ): Ctx {
-  const roles = tableOf(who, collections);
-  return createCtx(env, ORIGIN, topRole(roles), { id, name, roles, canInvite: opts?.canInvite });
+  const storedRoles = tableOf(who, collections);
+  const restricted = opts?.restricted ?? [];
+  const keyRoles = opts?.keyRoles ?? null;
+  const { roles, implicit } = effectiveTable(storedRoles, keyRoles, restricted);
+  return createCtx(env, ORIGIN, topRole(roles), { id, name, roles, storedRoles, keyRoles, implicit, restricted, canInvite: opts?.canInvite });
 }
 
 /** Inserts an active user (id `u_<name>` unless given) and returns a new key of it. */

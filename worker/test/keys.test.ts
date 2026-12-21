@@ -567,8 +567,13 @@ describe("authMiddleware", () => {
   it("contexts carry no user for public callers and internal contexts", () => {
     expect(createCtx(env, ORIGIN, "admin").user).toBeNull();
     expect(createCtx(env, ORIGIN, "public", { id: "u_x", name: "x" }).user).toBeNull();
-    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", roles: { "*": "reader" }, canInvite: false });
-    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", roles: { news: "editor" }, canInvite: false });
+    const none = { keyRoles: null, implicit: [], restricted: [], canInvite: false };
+    expect(userCtx("reader", "u_x", "x").user).toEqual({ id: "u_x", name: "x", role: "reader", roles: { "*": "reader" }, storedRoles: { "*": "reader" }, ...none });
+    expect(userCtx("editor", "u_x", "x", ["news"]).user).toEqual({ id: "u_x", name: "x", role: "editor", roles: { news: "editor" }, storedRoles: { news: "editor" }, ...none });
+    // Without a table, the role stands for "*", stored and effective alike.
+    expect(createCtx(env, ORIGIN, "editor", { id: "u_x", name: "x" }).user).toEqual({
+      id: "u_x", name: "x", role: "editor", roles: { "*": "editor" }, storedRoles: { "*": "editor" }, ...none,
+    });
     expect(userCtx({ "*": "reader", news: "editor" }, "u_x", "x").user).toMatchObject({ role: "editor", roles: { "*": "reader", news: "editor" } });
   });
   it("a key's caller carries the user's role table, and the key's root id and limits", async () => {
@@ -583,7 +588,12 @@ describe("authMiddleware", () => {
       return callerFromKeyRow(row, new Date(NOW));
     };
     expect(await callerOf(parent.key)).toEqual({
-      role: "editor", user: { id: "u_ann", name: "ann", roles: { news: "editor", docs: "editor" }, canInvite: false }, keyId: parent.info.id, rootKeyId: parent.info.id,
+      role: "editor",
+      user: {
+        id: "u_ann", name: "ann", roles: { news: "editor", docs: "editor" }, storedRoles: { news: "editor", docs: "editor" }, keyRoles: null,
+        implicit: [], restricted: [], canInvite: false,
+      },
+      keyId: parent.info.id, rootKeyId: parent.info.id,
       limits: [{ count: 5, per: "minute" }], expiresAt: null, connection: parent.info.prefix, lastUsedAt: null, where: null, ownWhere: null, refusedAt: null,
     });
     expect(await callerOf(child.key)).toMatchObject({ keyId: child.info.id, rootKeyId: parent.info.id, limits: [{ count: 5, per: "minute" }], where: null, ownWhere: null });

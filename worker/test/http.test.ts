@@ -534,6 +534,18 @@ describe("me, users and keys", () => {
     expect((await api("GET", "/api/me", { key: generateKey() })).status).toBe(401);
   });
 
+  it("GET /api/me shows the stored table, keyRoles and the effective strongest role", async () => {
+    const mia = await userKey({ "*": "manager" }, "mia");
+    const made = await json(await api("POST", "/api/keys", { key: mia, body: { label: "script" } }));
+    await env.DB.prepare("UPDATE keys SET roles = ? WHERE id = ?").bind('{"*":"editor"}', made.info.id).run();
+    expect((await json(await api("GET", "/api/me", { key: made.key }))).user).toEqual({
+      id: "u_mia", name: "mia", roles: { "*": "manager" }, keyRoles: { "*": "editor" }, canInvite: false, role: "editor",
+    });
+    const root = (await json(await api("GET", "/api/me", { key: mia }))).user;
+    expect(root).toEqual({ id: "u_mia", name: "mia", roles: { "*": "manager" }, canInvite: false, role: "manager" });
+    expect("keyRoles" in root).toBe(false);
+  });
+
   it("every /api/users route and creating keys needs a manager or admin: editor, contributor and reader get 403, no key gets 401 (listing and revoking keys is also their own: see own-keys.test.ts)", async () => {
     const { user } = await json(await api("POST", "/api/users", { key: K, body: { name: "Hana", roles: { "*": "editor" } } }));
     const { info } = await json(await api("POST", `/api/users/${user.id}/keys`, { key: K }));

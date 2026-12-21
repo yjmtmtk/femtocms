@@ -486,3 +486,33 @@ describe("narrowing and independence", () => {
     }
   });
 });
+
+describe("restricted collections (0.37.0)", () => {
+  // hr-files is closed to "*": a delegate with {"*": "editor"} has none there, and an invitee's "*" never reaches it either.
+  let delKey: string;
+  beforeEach(async () => {
+    const hr = { name: "hr-files", public: false, restricted: true, fields: [{ name: "title", type: "text" }] };
+    expect((await api("POST", "/api/collections", K, hr)).status).toBe(201);
+    delKey = await userKey({ "*": "editor" }, "del", "u_del", { canInvite: true });
+  });
+
+  it('a delegate cannot give a restricted collection it does not name, and an invitee\'s "*" passes against it', async () => {
+    const got = await answer(await api("POST", "/api/users", delKey, { name: "x", roles: { "*": "reader", news: "editor", "hr-files": "reader" } }));
+    expect(got).toEqual({
+      status: 403, body: { error: {
+        code: "forbidden", message: "A user you invite gets no more than you have",
+        hint: "Wider than yours in: hr-files (reader; you are visitor). Give a lower role there, or ask a manager or admin.",
+      } },
+    });
+    expect(await userRow("x")).toBeNull();
+    expect((await invite("y", { "*": "reader", news: "editor" }, delKey)).invitedBy).toBe("u_del");
+  });
+
+  it("widerInvitees after narrowing compares expanded tables", async () => {
+    await seedUser("u_i1", "i1", { "*": "reader" }, { invitedBy: "u_del" });
+    await seedUser("u_i2", "i2", { "*": "reader", "hr-files": "reader" }, { invitedBy: "u_del" });
+    const got = await answer(await api("PATCH", "/api/users/del", K, { roles: { "*": "reader", news: "editor" } }));
+    expect(got).toMatchObject({ status: 200, body: { widerInvitees: ["i2"] } });
+    expect((await lastLog("user.update", "del"))!.detail.widerInvitees).toEqual(["i2"]);
+  });
+});

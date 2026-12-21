@@ -5,6 +5,7 @@ import { createCtx, type Ctx } from "../src/core/context";
 import { balanceAssertion, groupSumsSql, type Ledger, ledgerPageSql, wholeLedgerAssertion } from "../src/core/balance";
 import { batchUniqueSql } from "../src/core/batch";
 import { indexDdl } from "../src/core/indexes";
+import { keyStatement } from "../src/core/key-auth";
 import { buildListQuery } from "../src/core/query";
 import { changeSignature } from "../src/core/webhook";
 import type { Collection } from "../src/core/types";
@@ -43,6 +44,13 @@ beforeEach(async () => {
 });
 
 describe("query plans", () => {
+  it("the key statement reads only the restricted collections, through collections_restricted", async () => {
+    const sql = (keyStatement(env.DB, "h") as unknown as { statement: string }).statement;
+    expect(sql).toContain("restricted = 1 AND deleted_at IS NULL");
+    const p = await planOf(sql, ["h"]);
+    expect(p).toMatch(/SCAN collections USING (COVERING )?INDEX collections_restricted$/m);
+  });
+
   it("the batch's unique check uses entries_unique_<f>", async () => {
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS entries_unique_sku ON entries(collection_id, json_extract(data, '$.sku'))").run();
     const p = await planOf(batchUniqueSql("sku"), [CID, JSON.stringify(["A-1", "B-2", 3])]);

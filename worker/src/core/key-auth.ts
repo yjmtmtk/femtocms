@@ -1,10 +1,11 @@
 // Authentication on every request: the bearer key's hash, the key row behind it, its expiry and where rules, and the
 // bookkeeping of its use (touchKey) and refusals (assertKeyPlace). Key management is keys.ts.
 import { logAsKey } from "./activity";
+import type { CallerUser } from "./context";
 import { FemtoError } from "./errors";
 import { KEY_RE, TICKET_RE, hashKey } from "./key-format";
 import type { KeyLimit } from "./limits";
-import { topRole, type RoleTable, type UserRole } from "./roles";
+import { effectiveTable, topRole, type RoleTable, type UserRole } from "./roles";
 import { allows, whereKinds, type From, type WhereRule } from "./where";
 
 /** A stored `where_rule` (JSON written by femtocms, already checked), or null for none. */
@@ -54,14 +55,17 @@ export async function bearerHash(authorization: string | null): Promise<string |
 interface ActiveKeyRow {
   key_id: string; parent_key_id: string | null; root_key_id: string; last_used_at: string | null; refused_at: string | null;
   connection: string; expires_at: string | null; limits: string | null; where_rule: string | null; own_where: string | null;
-  id: string; name: string; roles: string; can_invite: number;
+  id: string; name: string; roles: string; can_invite: number; key_roles: string | null; restricted: string;
 }
 
 /**
  * The unrevoked key with this hash, of a user who is not removed (no row otherwise), with the user's roles and the key's
  * expiry, limits and where rules (`where_rule`: the root's, a child's being its parent's, read at every request; `own_where`: a
- * child's own, null for a root key and for an app key). `root_key_id` is the key's own id, or its parent's. For a caller's batch. A pending invitation (`ticket_until` set) is never found: its hash is its
- * ticket's, which `bearerHash` refuses already, so this is the second guard.
+ * child's own, null for a root key and for an app key). `root_key_id` is the key's own id, or its parent's. `key_roles` is the
+ * key's own table (null: none), and `restricted` the JSON list of every live restricted collection (one row of the partial
+ * index collections_restricted each), read at every request so a switch takes effect at the next one. For a caller's batch.
+ * A pending invitation (`ticket_until` set) is never found: its hash is its ticket's, which `bearerHash` refuses already, so
+ * this is the second guard.
  */
 export function keyStatement(db: D1Database, hash: string): D1PreparedStatement {
   return db
@@ -70,16 +74,17 @@ export function keyStatement(db: D1Database, hash: string): D1PreparedStatement 
         "COALESCE(k.label, k.prefix) AS connection, k.expires_at, k.limits, " +
         "CASE WHEN k.parent_key_id IS NULL THEN k.where_rule ELSE p.where_rule END AS where_rule, " +
         "CASE WHEN k.parent_key_id IS NULL THEN NULL ELSE k.where_rule END AS own_where, " +
-        "u.id, u.name, u.roles, u.can_invite " +
+        "u.id, u.name, u.roles, u.can_invite, k.roles AS key_roles, " +
+        "(SELECT json_group_array(name) FROM collections WHERE restricted = 1 AND deleted_at IS NULL) AS restricted " +
         "FROM keys k JOIN users u ON u.id = k.user_id LEFT JOIN keys p ON p.id = k.parent_key_id " +
         "WHERE k.hash = ? AND k.revoked_at IS NULL AND k.ticket_until IS NULL AND u.removed_at IS NULL",
     )
     .bind(hash);
 }
 
-/** The caller behind a usable key (see callerFromKeyRow). */
+/** The caller behind a usable key (see callerFromKeyRow): `role` is the strongest role of the effective table `user.roles`. */
 export interface Caller {
-  role: UserRole; user: { id: string; name: string; roles: RoleTable; canInvite: boolean }; keyId: string; rootKeyId: string;
+  role: UserRole; user: Omit<CallerUser, "role">; keyId: string; rootKeyId: string;
   limits: KeyLimit[] | null; expiresAt: string | null; connection: string; lastUsedAt: string | null;
   /** The rule that applies from the root (a child key's is its parent's), or null for anywhere; not checked yet (assertKeyPlace). */
   where: WhereRule | null;
@@ -90,22 +95,31 @@ export interface Caller {
 
 /**
  * The caller behind a row of `keyStatement`; null when there is no row (the key cannot be used), `key_expired` when its
- * expiry has been reached at `now`. `connection` names the key in the activity log: its label (for a connection key, the
- * OAuth client name `issueChildKey` stored), else its prefix. `rootKeyId` is the key whose limits are counted. The place
+ * expiry has been reached at `now`. `user.roles` is the effective table (rowTables), `user.storedRoles` the user's own.
+ * `connection` names the key in the activity log: its label (for a connection key, the OAuth client name `issueChildKey`
+ * stored), else its prefix. `rootKeyId` is the key whose limits are counted. The place
  * is checked next, by assertKeyPlace.
  */
 export function callerFromKeyRow(row: unknown, now: Date): Caller | null {
   if (!row) return null;
   const r = row as ActiveKeyRow;
   if (expiredAt(r.expires_at, now)) throw keyExpired();
-  const roles = JSON.parse(r.roles) as RoleTable;
+  const t = rowTables(r);
   return {
-    role: topRole(roles),
-    user: { id: r.id, name: r.name, roles, canInvite: r.can_invite === 1 },
+    role: topRole(t.roles),
+    user: { id: r.id, name: r.name, ...t, canInvite: r.can_invite === 1 },
     keyId: r.key_id, rootKeyId: r.root_key_id, limits: r.limits === null ? null : (JSON.parse(r.limits) as KeyLimit[]),
     expiresAt: r.expires_at, connection: r.connection, lastUsedAt: r.last_used_at,
     where: whereOf(r.where_rule), ownWhere: whereOf(r.own_where), refusedAt: r.refused_at,
   };
+}
+
+/** The tables of a row of `keyStatement`: the user's stored table, the key's own, the restricted names and the effective table. */
+function rowTables(r: ActiveKeyRow): Pick<CallerUser, "roles" | "storedRoles" | "keyRoles" | "implicit" | "restricted"> {
+  const storedRoles = JSON.parse(r.roles) as RoleTable;
+  const keyRoles = r.key_roles === null ? null : (JSON.parse(r.key_roles) as RoleTable);
+  const restricted = (JSON.parse(r.restricted) as string[]).sort();
+  return { ...effectiveTable(storedRoles, keyRoles, restricted), storedRoles, keyRoles, restricted };
 }
 
 const REFUSAL_INTERVAL_MS = 3_600_000;
@@ -160,8 +174,9 @@ export function touchKey(db: D1Database, key: { keyId: string; lastUsedAt: strin
 
 /**
  * The unrevoked key (by plaintext) of a user who is not removed, or null; an expired key is still found (`expiresAt`, and
- * `expired` at the time of the call). `lastUsedAt` and `refusedAt` are there for the caller's bookkeeping, `where` (the
- * root's rule, a child key's being its parent's) and `ownWhere` (a child key's own) for assertKeyPlace.
+ * `expired` at the time of the call). `user.role` is the strongest role of the effective table. `lastUsedAt` and `refusedAt`
+ * are there for the caller's bookkeeping, `where` (the root's rule, a child key's being its parent's) and `ownWhere` (a child
+ * key's own) for assertKeyPlace.
  */
 export async function findActiveKey(db: D1Database, key: string): Promise<{
   keyId: string; parentKeyId: string | null; lastUsedAt: string | null; expiresAt: string | null; expired: boolean;
@@ -173,7 +188,7 @@ export async function findActiveKey(db: D1Database, key: string): Promise<{
         keyId: row.key_id, parentKeyId: row.parent_key_id, lastUsedAt: row.last_used_at, expiresAt: row.expires_at,
         expired: expiredAt(row.expires_at, new Date()), where: whereOf(row.where_rule), ownWhere: whereOf(row.own_where),
         refusedAt: row.refused_at,
-        user: { id: row.id, name: row.name, role: topRole(JSON.parse(row.roles) as RoleTable) },
+        user: { id: row.id, name: row.name, role: topRole(rowTables(row).roles) },
       }
     : null;
 }

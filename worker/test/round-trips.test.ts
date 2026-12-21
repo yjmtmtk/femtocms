@@ -39,6 +39,8 @@ beforeEach(async () => {
   await withOwner("2026-12-15T00:00:00.000Z", K);
   await env.DB.prepare("UPDATE keys SET last_used_at = ?").bind(new Date().toISOString()).run();
   await env.DB.prepare("INSERT INTO media (id, filename, mime_type, size, created_at) VALUES (?, 'a.png', 'image/png', 1, 'now')").bind(MEDIA).run();
+  // A restricted collection is present in every count: the key statement reads the restricted names in the same statement.
+  await seed("POST", "/api/collections", { name: "hr", public: false, restricted: true, fields: [{ name: "name", type: "text" }] });
   await seed("POST", "/api/collections", { name: "facets", fields: [{ name: "name", type: "text" }] });
   await seed("POST", "/api/collections", {
     name: "products",
@@ -109,6 +111,22 @@ describe("D1 round trips per request", () => {
     counter.calls.length = 0;
     expect((await req("GET", `/api/products/${product}`, undefined, key)).status).toBe(200);
     expect(counter.calls).toHaveLength(2);
+    expect(pending).toHaveLength(0);
+  });
+
+  it("the authenticated read is still one statement", async () => {
+    await seed("POST", "/api/users", { name: "rea", roles: { "*": "reader" } });
+    const { key } = (await seed("POST", "/api/users/rea/keys")) as unknown as { key: string };
+    await env.DB.prepare("UPDATE keys SET last_used_at = ?").bind(new Date().toISOString()).run();
+    const trips = async (k: string | null) => {
+      const m = rowsDb(env.DB);
+      expect((await send(m.db, "GET", `/api/products/${product}`, undefined, k)).status).toBe(200);
+      return m.trips;
+    };
+    const anonymous = await trips(null), keyed = await trips(key);
+    expect(keyed.map((t) => t.length)).toEqual([anonymous[0]!.length + 1, ...anonymous.slice(1).map((t) => t.length)]);
+    expect(keyed[0]![0]!.sql).toContain("FROM keys k");
+    expect(keyed[0]![0]!.sql).toContain("restricted = 1");
     expect(pending).toHaveLength(0);
   });
 

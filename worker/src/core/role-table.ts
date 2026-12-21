@@ -2,9 +2,12 @@
 // collection plus "*" for every other collection. In a collection no entry gives a role (or an entry of `visitor`), the user
 // reads what a visitor reads and every write is refused. A context without a user (internal: cron, preview, render) has its own
 // role in every collection. Every read-visibility check asks readRoleIn, every write asks assertRoleIn before its role check,
-// and every SQL filter by collection comes from collectionsAtLeast.
+// and every SQL filter by collection comes from collectionsAtLeast. A user's table here is the effective one (0.37.0): expanded
+// at authentication so a "*" of reader, contributor or editor reaches no restricted collection the table does not name, and met
+// with the calling key's own table.
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
+import { cliArg } from "./key-format";
 import { canPublish, describeRoles, publicMediaRoleOf, roleOf, roleRank, type Role } from "./roles";
 
 /** The caller's role in `collection`: its table's entry, else `"*"`; "public" for no entry or `visitor`. Without a user, `ctx.role`. */
@@ -18,12 +21,24 @@ export function readRoleIn(ctx: Ctx, collection: string): Role {
   return role === "submitter" ? "public" : role;
 }
 
-/** A user's write where the table gives no role is `forbidden`, before anything is said about the collection (the name as sent). */
+/**
+ * A user's write where the table gives no role is `forbidden`, before anything is said about the collection (the name as sent).
+ * Where only the restriction keeps the user's "*" out, the hint says so and names the change that lets them in.
+ */
 export function assertRoleIn(ctx: Ctx, collection: string): void {
   if (!ctx.user || roleIn(ctx, collection) !== "public") return;
   throw new FemtoError("forbidden", `This key has no role in "${collection}"`, {
-    hint: `Your roles: ${describeRoles(ctx.user.roles)}. Ask a manager or admin to give you a role in "${collection}".`,
+    hint: ctx.user.implicit.includes(collection)
+      ? `"${collection}" is restricted: "*" does not reach it. Ask a manager or admin to name it in your roles (users update ${cliArg(ctx.user.name)} --roles ...,${collection}=<role>).`
+      : `Your roles: ${describeRoles(ctx.user.roles)}. Ask a manager or admin to give you a role in "${collection}".`,
   });
+}
+
+/** The live restricted collections, names sorted: a fresh read, for tables that are not the caller's (the caller's was expanded at authentication). */
+export async function restrictedNames(ctx: Ctx): Promise<string[]> {
+  const { results } = await ctx.db
+    .prepare("SELECT name FROM collections WHERE restricted = 1 AND deleted_at IS NULL ORDER BY name").all<{ name: string }>();
+  return results.map((r) => r.name);
 }
 
 /** The collections where the caller's role is at least `min`: every one but `except` (names sorted), or `only` those. */

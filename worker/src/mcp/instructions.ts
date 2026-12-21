@@ -168,9 +168,11 @@ const isMixed = (roles: RoleTable): boolean => Object.keys(roles).some((k) => k 
 
 function header(ctx: Ctx): string[] {
   const me = getMe(ctx);
+  // The effective table (expanded, met with the key's own), not the stored one getMe answers: the line says what the key reaches.
+  const roles = ctx.user!.roles;
   return [
     `You are connected as "${me.name}" (${me.role}) on "${ctx.siteName}".`,
-    ...(isMixed(me.roles) ? [`Your roles: ${describeRoles(me.roles)}.`] : []),
+    ...(isMixed(roles) ? [`Your roles: ${describeRoles(roles)}.`] : []),
     "femtocms is a headless CMS for this site. You manage content through these tools; there is no UI.",
   ];
 }
@@ -180,7 +182,7 @@ const AS_ROLE: Partial<Record<UserRole, string>> = { manager: "a manager", edito
 /** The text of the `instructions` of the MCP server for this caller: one builder, the rights decide which lines are in it. */
 export function instructions(ctx: Ctx, rights: McpRights): string {
   const lines: string[] = [...header(ctx), ""];
-  const mixed = isMixed(getMe(ctx).roles);
+  const mixed = isMixed(ctx.user!.roles); // header() refused a context without a user
   if (!rights.admin) {
     lines.push(
       `As ${AS_ROLE[rights.top]} you can:`,

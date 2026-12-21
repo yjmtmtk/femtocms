@@ -877,7 +877,7 @@ function registerActivityTool(server: McpServer, ctx: Ctx): void {
       "What happened on this site and who did it, newest first, as far as your role may read: creates, edits, publishes, trash and deletes, uploads, and collection and media changes in the collections you may read (a contributor reads the rows whose entry or file it may read: published entries, its own drafts, its own rows); everyone also sees the rows about their own keys and their own user (who added them, every change of their roles); managers and admins also see people, keys and site changes, and the connection used (keyId, connection), though a manager, and any session that holds a child key, does not see admins', readers' and submitters' keys and connections. " +
       "Each item names the user, the action, the target (with its title or name at the time) and message, the reason its writer gave. " +
       "It never holds content: list_revisions has earlier versions of an entry. Filter by since/until (ISO 8601), user (name or id), " +
-      "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries.",
+      "action (e.g. \"entry.publish\", or \"entry.\" for every entry action), collection or target (an id). Page with limit and offset like list_entries, newest first; or pass after to read what happened since your last look, oldest first, and keep the answer's nextAfter for the next look (hasMore: look again now).",
     inputSchema: {
       since: z.string().optional().describe("Only what happened at or after this time (ISO 8601, e.g. \"2026-12-17T09:00:00+09:00\")."),
       until: z.string().optional().describe("Only what happened before this time (ISO 8601)."),
@@ -887,6 +887,7 @@ function registerActivityTool(server: McpServer, ctx: Ctx): void {
       target: z.string().optional().describe("Only what happened to this item: an entry, media, collection, user or key id."),
       limit: z.number().int().optional().describe(`Items per page, 1-${list} on this site. Default 50. A larger number is lowered to ${list}.`),
       offset: offsetArg("items"),
+      after: z.number().int().optional().describe("Read what happened after this row id, oldest first: the nextAfter you kept from your last look (0 = from the oldest row kept). Not with offset."),
     },
     annotations: READ,
   }, (args) => run(() => listActivity(ctx, args)));

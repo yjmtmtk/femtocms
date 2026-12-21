@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import { app } from "../src/index";
 import { MAX_TOOL_LISTS, buildMcpServer, toolListCache } from "../src/mcp/server";
+import { countingDb } from "./fixtures/count-db";
 import { userCtx, userKey } from "./fixtures/users";
 import { OWNER_KEY as K, withOwner } from "./fixtures/http";
 
@@ -13,12 +14,12 @@ const exec = () => ({ waitUntil() {}, passThroughOnException() {}, props: {} }) 
 const LIST = { jsonrpc: "2.0", id: 7, method: "tools/list" };
 
 /** The raw body of a tools/list answer, from the app in this isolate (so it shares the cache the test reads). */
-async function listBody(key: string, plan: "free" | "paid" = "free"): Promise<string> {
+async function listBody(key: string, plan: "free" | "paid" = "free", db?: D1Database): Promise<string> {
   const res = await app.request("https://cms.test/mcp", {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${key}` },
     body: JSON.stringify(LIST),
-  }, { ...(env as unknown as Env), ...(plan === "paid" ? { PLAN: "paid" } : {}) }, exec());
+  }, { ...(env as unknown as Env), ...(plan === "paid" ? { PLAN: "paid" } : {}), ...(db ? { DB: db } : {}) }, exec());
   expect(res.status).toBe(200);
   return res.text();
 }
@@ -44,19 +45,29 @@ beforeEach(async () => {
     contributor: await userKey("contributor", "con"),
     scopedEditor: await userKey("editor", "sed", "u_sed", { collections: ["news"] }),
     scopedContributor: await userKey("contributor", "scon", "u_scon", { collections: ["news"] }),
+    tableEditor: await userKey({ "*": "reader", news: "editor" }, "ted"),
+    delegate: await userKey({ news: "editor", column: "contributor" }, "del", "u_del", { canInvite: true }),
   };
 });
 
 describe("tools/list cache", () => {
-  it("each role, scope and plan gets its own list, equal byte for byte to an uncached one, whatever was cached before", async () => {
+  it("each rights shape and plan gets its own list, equal byte for byte to an uncached one, whatever was cached before", async () => {
     const callers = Object.keys(keys);
     const plans = ["free", "paid"] as const;
     const expected = new Map<string, string>();
     for (const who of callers) for (const plan of plans) expected.set(`${who}/${plan}`, await fresh(keys[who]!, plan));
 
-    // The lists differ where they must: by role, by scope and by plan (a contributor's rights are the same with a scope).
-    expect(new Set(expected.values()).size).toBe((callers.length - 1) * plans.length);
+    // The lists differ where they must: by rights and by plan. A contributor's rights are the same in some collections; an
+    // editor in one collection who reads the rest has the rights of an editor in some collections (publish, no anyMedia).
+    const shapes = callers.length - 2;
+    expect(new Set(expected.values()).size).toBe(shapes * plans.length);
     expect(expected.get("scopedContributor/free")).toBe(expected.get("contributor/free"));
+    expect(expected.get("tableEditor/free")).toBe(expected.get("scopedEditor/free"));
+    expect(expected.get("delegate/free")).not.toBe(expected.get("editor/free"));
+    expect(expected.get("delegate/free")).not.toBe(expected.get("scopedEditor/free"));
+    expect(expected.get("delegate/free")).not.toBe(expected.get("manager/free"));
+    expect(names(expected.get("delegate/free")!)).toEqual(expect.arrayContaining(["invite_user", "list_users", "update_user", "remove_user"]));
+    expect(names(expected.get("delegate/free")!)).not.toContain("empty_trash");
     expect(names(expected.get("contributor/free")!)).not.toContain("create_collection");
     expect(names(expected.get("admin/free")!)).toContain("create_collection");
     expect(names(expected.get("scopedEditor/free")!)).not.toContain("prune_media");
@@ -70,7 +81,7 @@ describe("tools/list cache", () => {
     for (const who of [...callers].reverse()) {
       for (const plan of plans) expect(await listBody(keys[who]!, plan), `${who}/${plan}`).toBe(expected.get(`${who}/${plan}`));
     }
-    expect(toolListCache.size).toBe(callers.length * plans.length);
+    expect(toolListCache.size).toBe(shapes * plans.length);
   });
 
   it("the second request serves the cached answer", async () => {
@@ -82,7 +93,7 @@ describe("tools/list cache", () => {
     expect(JSON.parse(first).result.tools.length).toBeGreaterThan(0);
   });
 
-  it("a user whose role changes gets the new role's list", async () => {
+  it("a user whose roles change gets the new rights' list", async () => {
     const asEditor = await fresh(keys.editor!);
     const asManager = await fresh(keys.manager!);
     await listBody(keys.editor!);
@@ -90,6 +101,15 @@ describe("tools/list cache", () => {
     expect(await listBody(keys.editor!)).toBe(asManager);
     await env.DB.prepare(`UPDATE users SET roles = '{"*":"editor"}' WHERE id = 'u_ed'`).run();
     expect(await listBody(keys.editor!)).toBe(asEditor);
+  });
+
+  it("tools/list for a role-table key reads D1 as often as for a plain editor key", async () => {
+    const plain = countingDb(env.DB);
+    await listBody(keys.editor!, "free", plain.db);
+    const table = countingDb(env.DB);
+    await listBody(keys.tableEditor!, "free", table.db);
+    expect(table.calls.length).toBe(plain.calls.length);
+    expect(plain.calls.length).toBeGreaterThan(0);
   });
 
   it("the cache never holds more than its bound", async () => {

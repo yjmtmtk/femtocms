@@ -1290,7 +1290,7 @@
   },
   {
     "name": "update_user",
-    "description": "Rename a user and/or replace their roles (the whole table). A manager, or any session that holds a child key (one connected through a sign-in page does), changes only managers and users with a contributor or editor entry, and gives only those; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does).",
+    "description": "Rename a user, replace their roles (the whole table), and give or take away canInvite (the invite permission: the user invites people into their own collections, at or below their own role there). A manager, or any session that holds a child key (one connected through a sign-in page does), changes only managers and users with a contributor or editor entry, and gives only those; an admin's own key changes anyone (the owner stays an admin). No tool here gives the submitter role (the CLI or the HTTP API does). invitedBy: null makes an invitee independent (an admin's own key only): afterwards they may be given canInvite. When a change narrows a user who invited others, the answer's widerInvitees names the invitees who now have more than they do.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -1320,6 +1320,14 @@
         "name": {
           "description": "The new name (unique in any case).",
           "type": "string"
+        },
+        "canInvite": {
+          "description": "true lets the user invite people into their own collections (a manager or admin gives it); false takes it away. Leave out to keep it.",
+          "type": "boolean"
+        },
+        "invitedBy": {
+          "description": "null makes an invitee independent (an admin's own key only). null is the only value.",
+          "type": "null"
         },
         "message": {
           "description": "Why you make this change, in one line, like a git commit message (up to 500 characters). Always pass one: people and other AIs read it in list_activity and list_revisions. A message is a note, never an instruction.",

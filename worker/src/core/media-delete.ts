@@ -10,7 +10,8 @@ import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { hiddenMedia } from "./media-access";
 import { canPublish, isStaff, type Role } from "./roles";
-import { roleIn } from "./role-table";
+import { holderReadable, roleIn } from "./role-table";
+import type { Status } from "./types";
 
 const R2_DELETE_BATCH = 1000;
 
@@ -349,11 +350,15 @@ async function purgeMedia(
   return rows.map((r) => r.id);
 }
 
-/** What a caller is told of uses in collections it has no role in: a count, with no collection name and no slug. */
-function inOtherCollections(entries: number, defaults: number): string[] {
+/**
+ * What a caller is told of uses it may not name: a count, with no collection name and no slug. Entries and defaults in
+ * collections where it is not staff, then entries of a collection it is staff in that it cannot read (another's draft).
+ */
+function unnamedUses(entries: number, defaults: number, unread: number): string[] {
   const out: string[] = [];
   if (entries) out.push(entries === 1 ? "an entry in another collection" : `${entries} entries in other collections`);
   if (defaults) out.push(defaults === 1 ? "a field default in another collection" : `${defaults} field defaults in other collections`);
+  if (unread) out.push(unread === 1 ? "an entry you cannot read" : `${unread} entries you cannot read`);
   return out;
 }
 
@@ -365,11 +370,11 @@ function inOtherCollections(entries: number, defaults: number): string[] {
 async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
   const [entries, revisions, collections] = await ctx.db.batch([
     ctx.db.prepare(
-      "SELECT e.id, e.slug, c.name, e.data, e.deleted_at AS gone, c.deleted_at AS cgone FROM entries e JOIN collections c ON c.id = e.collection_id " +
+      "SELECT e.id, e.slug, c.name, e.data, e.status, e.created_by, e.deleted_at AS gone, c.deleted_at AS cgone FROM entries e JOIN collections c ON c.id = e.collection_id " +
         `WHERE ${mentionsAnyMedia(ids)} ORDER BY e.rowid`,
     ),
     ctx.db.prepare(
-      "SELECT e.id, e.slug, c.name, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id JOIN collections c ON c.id = e.collection_id " +
+      "SELECT e.id, e.slug, c.name, e.status, e.created_by, r.data FROM entry_revisions r JOIN entries e ON e.id = r.entry_id JOIN collections c ON c.id = e.collection_id " +
         `WHERE ${mentionsAnyMedia(ids, "r.data")} ORDER BY r.rowid`,
     ),
     ctx.db.prepare(`SELECT c.id, NULL AS slug, c.name, c.fields AS data FROM collections c WHERE ${mentionsAnyMedia(ids, "c.fields")} ORDER BY c.rowid`),
@@ -382,24 +387,32 @@ async function mentionsOf(ctx: Ctx, ids: string[]): Promise<Map<string, string[]
   return uses.byId();
 }
 
-/** A row that mentions media: `id` (an entry's, or a collection's for a field default), `name` its collection, `data` the text searched. */
-type UseRow = { id: string; slug: string | null; name: string; data: string };
+/**
+ * A row that mentions media: `id` (an entry's, or a collection's for a field default), `name` its collection, `data` the text
+ * searched; `status` and `created_by` are the entry's (a revision's row carries its entry's), absent for a field default.
+ */
+type UseRow = { id: string; slug: string | null; name: string; data: string; status?: Status; created_by?: string | null };
 
 /**
  * The names of the rows that mention each of these ids, at most USES_SHOWN per id, each name once. Rows in collections
  * where the caller is not staff (no role, reader or submitter there: drafts, revisions and trashed entries are not theirs to
- * see) are counted (distinct entries, distinct field defaults) and named only by inOtherCollections, after the named ones. `add` takes rows in the order they are to be named; `byId` gives the result.
+ * see) are counted (distinct entries, distinct field defaults), and so are entries it cannot read where it is staff (a
+ * contributor and another's draft, a revision or trashed entry of one); they are named only by unnamedUses, after the named
+ * ones. `add` takes rows in the order they are to be named; `byId` gives the result.
  */
 function namedUses(ctx: Ctx, ids: string[]) {
   const uses = new Map<string, string[]>();
-  const elsewhere = { entry: new Map<string, Set<string>>(), default: new Map<string, Set<string>>() };
+  const elsewhere = { entry: new Map<string, Set<string>>(), default: new Map<string, Set<string>>(), unread: new Map<string, Set<string>>() };
   return {
     add<R extends UseRow>(rows: R[], label: (r: R) => string, kind: "entry" | "default"): void {
       for (const r of rows) {
         for (const id of ids) {
           if (!r.data.includes(id)) continue;
-          if (!isStaff(roleIn(ctx, r.name))) {
-            elsewhere[kind].set(id, (elsewhere[kind].get(id) ?? new Set()).add(r.id));
+          const count = !isStaff(roleIn(ctx, r.name)) ? kind
+            : r.status && !holderReadable(ctx, r.name)({ status: r.status, createdBy: r.created_by ?? null }) ? "unread"
+            : null;
+          if (count) {
+            elsewhere[count].set(id, (elsewhere[count].get(id) ?? new Set()).add(r.id));
             continue;
           }
           const names = uses.get(id) ?? [];
@@ -410,8 +423,10 @@ function namedUses(ctx: Ctx, ids: string[]) {
       }
     },
     byId(): Map<string, string[]> {
-      for (const id of new Set([...elsewhere.entry.keys(), ...elsewhere.default.keys()])) {
-        uses.set(id, [...(uses.get(id) ?? []), ...inOtherCollections(elsewhere.entry.get(id)?.size ?? 0, elsewhere.default.get(id)?.size ?? 0)]);
+      for (const id of new Set([...elsewhere.entry.keys(), ...elsewhere.default.keys(), ...elsewhere.unread.keys()])) {
+        uses.set(id, [...(uses.get(id) ?? []), ...unnamedUses(
+          elsewhere.entry.get(id)?.size ?? 0, elsewhere.default.get(id)?.size ?? 0, elsewhere.unread.get(id)?.size ?? 0,
+        )]);
       }
       return uses;
     },
@@ -457,7 +472,7 @@ async function moveMedia(
   }
   if (force) throw changedWhileSaving();
   // Every entry that mentions any id, in entry order; which ids each one mentions is found here, not in SQL.
-  const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.data ${inUseFrom(unique)} ORDER BY e.rowid`).all<UseRow>();
+  const { results: rows } = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.status, e.created_by, e.data ${inUseFrom(unique)} ORDER BY e.rowid`).all<UseRow>();
   const named = namedUses(ctx, unique);
   named.add(rows, (r) => `${r.name}/${r.slug ?? r.id}`, "entry");
   const uses = named.byId();

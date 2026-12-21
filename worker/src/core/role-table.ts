@@ -9,6 +9,7 @@
 import type { CallerUser, Ctx } from "./context";
 import { FemtoError } from "./errors";
 import type { Viewer } from "./query";
+import type { Status } from "./types";
 import { canPublish, describeRoles, expandTable, publicMediaRoleOf, roleOf, roleRank, type Role, type RoleTable } from "./roles";
 
 /** The caller's role in `collection`: its table's entry, else `"*"`; "public" for no entry or `visitor`. Without a user, `ctx.role`. */
@@ -26,6 +27,20 @@ export function readRoleIn(ctx: Ctx, collection: string): Role {
 export function seesDraftsOf(ctx: Ctx, collection: string): "all" | "own" | "none" {
   const role = readRoleIn(ctx, collection);
   return canPublish(role) ? "all" : role === "contributor" ? "own" : "none";
+}
+
+/** Whether a caller that sees the drafts `drafts` says reads an entry with these facts (the drafts rule of canRead and of holderReadable). */
+export function readsDraftOf(drafts: "all" | "own" | "none", userId: string | undefined, row: { status: Status; createdBy: string | null }): boolean {
+  return drafts === "all" || (drafts === "own" && (row.status === "published" || (row.createdBy !== null && row.createdBy === userId)));
+}
+
+/**
+ * Whether the caller may be told of an entry in `collection` (live or trashed): an editor or above any, a contributor a
+ * published one or its own draft, anyone else (a reader, a submitter) none. What a conflict or a refusal may name.
+ */
+export function holderReadable(ctx: Ctx, collection: string): (holder: { status: Status; createdBy: string | null }) => boolean {
+  const drafts = seesDraftsOf(ctx, collection);
+  return (holder) => readsDraftOf(drafts, ctx.user?.id, holder);
 }
 
 /** The caller as the reader of `collection`, for the list filters (visibleWhere). */

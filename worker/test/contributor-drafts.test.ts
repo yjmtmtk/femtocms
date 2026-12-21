@@ -7,6 +7,8 @@ import { createCtx } from "../src/core/context";
 import {
   createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, restoreRevision, updateEntry,
 } from "../src/core/entries";
+import { uploadMedia } from "../src/core/media";
+import { trashMediaMany } from "../src/core/media-delete";
 import { getUsage } from "../src/core/media-usage";
 import { presentEntry } from "../src/core/present";
 import { createPreviewUrl } from "../src/core/preview";
@@ -15,6 +17,7 @@ import { seesDraftsOf, viewerIn } from "../src/core/role-table";
 import { readStats } from "../src/core/stats";
 import { listTrash, restoreFromTrash, trashEntry } from "../src/core/trash";
 import type { ListStatus } from "../src/core/query";
+import { fixtures } from "./fixtures/images";
 import { userCtx } from "./fixtures/users";
 
 const admin = () => createCtx(env, "https://cms.test", "admin");
@@ -208,5 +211,130 @@ describe("a contributor reads only its own drafts", () => {
   it("publishing another's draft by an editor makes it readable", async () => {
     await publishEntry(ed(), "inbox", s.theirs);
     expect((await getEntryRecord(c1(), "inbox", s.theirs)).id).toBe(s.theirs);
+  });
+});
+
+describe("a contributor's conflicts and refusals name only entries it can read", () => {
+  const roles = { inbox: "contributor", uniq: "contributor" } as const;
+  const k1 = () => userCtx(roles, "u_c1", "c1");
+  const k2 = () => userCtx(roles, "u_c2", "c2");
+  const k3 = () => userCtx({ inbox: "contributor", uniq: "editor" }, "u_ed", "ed");
+  const sub = () => userCtx({ uniq: "submitter" }, "u_sub", "sub");
+  const batch = (ctx: ReturnType<typeof admin>, list: unknown[]) =>
+    env.DB.batch(batchReads(env.DB, "uniq", list)).then((reads) => saveEntries(ctx, "uniq", list, reads));
+  const TRASH = /That slug is held by an entry in the trash/;
+  let theirs: string; let published: string; let gone: string; let pubGone: string;
+
+  beforeEach(async () => {
+    await createCollection(admin(), {
+      name: "uniq", public: false,
+      fields: [{ name: "code", type: "text", unique: true }, { name: "photo", type: "image" }],
+    });
+    theirs = (await createEntry(k2(), "uniq", { slug: "s-theirs", data: { code: "A" } })).id;
+    published = (await createEntry(k3(), "uniq", { slug: "s-pub", data: { code: "B" }, status: "published" })).id;
+    gone = (await createEntry(k2(), "uniq", { slug: "s-gone", data: { code: "T" } })).id;
+    await trashEntry(k2(), "uniq", gone);
+    pubGone = (await createEntry(k3(), "uniq", { slug: "s-pub-gone", data: { code: "PT" }, status: "published" })).id;
+    await trashEntry(k3(), "uniq", pubGone);
+  });
+
+  it("a unique value held by another's draft is refused without naming it; one held by a published entry is named", async () => {
+    for (const code of ["A", "T"]) {
+      const err = await createEntry(k1(), "uniq", { data: { code } }).catch((e: unknown) => e);
+      expect(err).toMatchObject({ code: "validation_failed", message: "Invalid input", hint: "Use another value." });
+      expect(JSON.stringify(err)).not.toMatch(new RegExp(`${theirs}|${gone}|s-theirs|s-gone|trash`, "i"));
+    }
+    await expect(createEntry(k1(), "uniq", { data: { code: "B" } })).rejects.toMatchObject({
+      hint: `code is used by ${published} (slug "s-pub"). Use another value.`,
+    });
+    // A published entry in the trash is read by the contributor too: named with its trash state.
+    await expect(createEntry(k1(), "uniq", { data: { code: "PT" } })).rejects.toMatchObject({
+      hint: expect.stringContaining(`${pubGone} (slug "s-pub-gone"), which is in the trash`),
+    });
+    // The caller's own draft is named; an editor reads every holder.
+    const mine = (await createEntry(k1(), "uniq", { slug: "s-mine", data: { code: "M" } })).id;
+    await expect(createEntry(k1(), "uniq", { data: { code: "M" } })).rejects.toMatchObject({
+      hint: `code is used by ${mine} (slug "s-mine"). Use another value.`,
+    });
+    await expect(createEntry(k3(), "uniq", { data: { code: "A" } })).rejects.toMatchObject({
+      hint: `code is used by ${theirs} (slug "s-theirs"). Use another value.`,
+    });
+    // An update says the same.
+    await expect(updateEntry(k1(), "uniq", mine, { data: { code: "A" } })).rejects.toMatchObject({ hint: "Use another value." });
+    // A batch item too.
+    await expect(batch(k1(), [{ slug: "new-one", create: true, data: { code: "A" } }])).rejects.toMatchObject({
+      items: [{ index: 0, code: "validation_failed", hint: "Use another value." }],
+    });
+    await expect(batch(k1(), [{ slug: "new-two", create: true, data: { code: "B" } }])).rejects.toMatchObject({
+      items: [{ index: 0, hint: `code is used by ${published} (slug "s-pub"). Use another value.` }],
+    });
+  });
+
+  it("a submitter's answer is unchanged: no holder is ever named", async () => {
+    await expect(createEntry(sub(), "uniq", { data: { code: "B" } })).rejects.toMatchObject({ hint: "Use another value." });
+    await expect(createEntry(sub(), "uniq", { slug: "s-pub", data: { code: "Z" } })).rejects.toMatchObject({
+      code: "conflict", message: 'slug "s-pub" is already in use in collection "uniq"', hint: "Use a different slug.",
+    });
+  });
+
+  it("a slug held by another's draft or trashed draft gets the plain hint; a readable trashed holder gets the trash hint", async () => {
+    for (const slug of ["s-theirs", "s-gone"]) {
+      await expect(createEntry(k1(), "uniq", { slug, data: {} })).rejects.toMatchObject({
+        code: "conflict", message: `slug "${slug}" is already in use in collection "uniq"`, hint: "Use a different slug.",
+      });
+      await expect(batch(k1(), [{ slug, create: true, data: {} }])).rejects.toMatchObject({
+        items: [{ index: 0, code: "conflict", message: `slug "${slug}" is already in use in collection "uniq"`, hint: "Use a different slug." }],
+      });
+    }
+    // Without create the unreadable trashed holder is not found at all.
+    await expect(batch(k1(), [{ slug: "s-gone", data: {} }])).rejects.toMatchObject({
+      items: [{ index: 0, code: "not_found", message: 'Entry "s-gone" not found in collection "uniq"' }],
+    });
+    // A rename onto another's slug in a batch: the plain hint.
+    const mine = (await createEntry(k1(), "uniq", { slug: "s-mine", data: {} })).id;
+    await expect(batch(k1(), [{ id: mine, slug: "s-gone", data: {} }])).rejects.toMatchObject({
+      items: [{ index: 0, code: "conflict", hint: "Use a different slug." }],
+    });
+    // A trashed published entry is readable to the contributor: it is told it is in the trash.
+    await expect(createEntry(k1(), "uniq", { slug: "s-pub-gone", data: {} })).rejects.toMatchObject({ hint: expect.stringMatching(TRASH) });
+    await expect(batch(k1(), [{ slug: "s-pub-gone", create: true, data: {} }])).rejects.toMatchObject({
+      items: [{ hint: expect.stringMatching(TRASH) }],
+    });
+    // An editor reads every holder, trash included.
+    await expect(createEntry(k3(), "uniq", { slug: "s-gone", data: {} })).rejects.toMatchObject({ hint: expect.stringMatching(TRASH) });
+  });
+
+  it("a media delete refusal names only entries the contributor can read and counts the rest", async () => {
+    const png = async (ctx: ReturnType<typeof admin>, name: string) => (await uploadMedia(ctx, { bytes: fixtures.png, filename: name })).id;
+    const m = await png(k1(), "m.png");
+    const [m2, m3] = [await png(k1(), "m2.png"), await png(k1(), "m3.png")];
+    await createEntry(k3(), "uniq", { slug: "pub-use", data: { photo: m }, status: "published" });
+    await createEntry(k1(), "uniq", { slug: "mine-use", data: { photo: m } });
+    await createEntry(k2(), "uniq", { slug: "secret-a", data: { photo: m } });
+    await createEntry(k2(), "uniq", { slug: "secret-b", data: { photo: m } });
+    await createEntry(k2(), "uniq", { slug: "secret-c", data: { photo: m2 } });
+    await createEntry(k1(), "uniq", { slug: "mine-only", data: { photo: m3 } });
+    const err = await trashMediaMany(k1(), [m, m2, m3]).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      code: "forbidden",
+      issues: [
+        { path: "ids[0]", message: "used by uniq/pub-use", received: m },
+        { path: "ids[0]", message: "used by uniq/mine-use", received: m },
+        { path: "ids[0]", message: "used by 2 entries you cannot read", received: m },
+        { path: "ids[1]", message: "used by an entry you cannot read", received: m2 },
+        { path: "ids[2]", message: "used by uniq/mine-only", received: m3 },
+      ],
+    });
+    expect(JSON.stringify(err)).not.toMatch(/secret/);
+    // The editor in the collection names everything.
+    const edErr = await trashMediaMany(userCtx("editor", "u_ed2", "ed2"), [m2]).catch((e: unknown) => e);
+    expect(edErr).toMatchObject({ issues: [{ message: "used by uniq/secret-c" }] });
+    // Restoring one of its own files from the trash folds the unreadable use the same way.
+    await trashMediaMany(admin(), [m2], { force: true });
+    const restore = await restoreFromTrash(k1(), m2).catch((e: unknown) => e);
+    expect(restore).toMatchObject({
+      code: "forbidden", message: `A contributor can restore only media no entry uses (${m2} is used by an entry you cannot read)`,
+    });
+    expect(JSON.stringify(restore)).not.toMatch(/secret/);
   });
 });

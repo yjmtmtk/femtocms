@@ -16,9 +16,9 @@ import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
-import { foundBy, readRoleIn, roleIn, seesDraftsOf, viewerIn } from "./role-table";
+import { foundBy, holderReadable, readRoleIn, readsDraftOf, roleIn, seesDraftsOf, viewerIn } from "./role-table";
 import type { Collection, EntryRecord, Status } from "./types";
-import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
+import { uniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 import {
   goneFields, invalidWindow, NOT_IMAGE, NOT_IMAGE_HINT, owned, refIssues, startWrite, storedData, windowIssues, writeStatements,
@@ -182,8 +182,7 @@ export function canRead(
   row: { status: Status; publishedAt: string | null; unpublishAt: string | null; createdBy: string | null },
 ): boolean {
   const drafts = seesDraftsOf(ctx, c.name);
-  if (drafts === "all") return true;
-  if (drafts === "own") return row.status === "published" || (row.createdBy !== null && row.createdBy === ctx.user?.id);
+  if (drafts !== "none") return readsDraftOf(drafts, ctx.user?.id, row);
   if (readRoleIn(ctx, c.name) === "public" && !c.public) return false;
   const now = ctx.now().toISOString();
   return row.status === "published" && row.publishedAt !== null && row.publishedAt <= now && (row.unpublishAt === null || row.unpublishAt > now);
@@ -331,26 +330,34 @@ async function checkBatch(
   return { lookups: readLookups(results.slice(0, 3)), unique: results.slice(3) };
 }
 
-/** The hint of a slug taken by an entry in the trash (a single write here, each item of a batch in batch.ts). */
-export const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
+/** The hint of a slug taken by an entry in the trash. */
+const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
+
+/** The `conflict` of a slug another entry holds. */
+export const slugTaken = (c: Pick<Collection, "name">, slug: string, hint: string) =>
+  new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint });
+
+/**
+ * The hint of a slug `holder` holds (a single write here, each item of a batch in batch.ts): the trash hint only for a
+ * holder in the trash that the caller may read; an entry it may not read (another's draft, trashed or not; a submitter reads
+ * none) is not told about at all.
+ */
+export function slugHint(
+  ctx: Ctx, c: Pick<Collection, "name">, holder: { status: Status; created_by: string | null; deleted_at: string | null } | null | undefined,
+): string {
+  const readable = holder && holderReadable(ctx, c.name)({ status: holder.status, createdBy: holder.created_by });
+  return readable && holder.deleted_at ? SLUG_IN_TRASH_HINT : "Use a different slug.";
+}
 
 /** Maps a UNIQUE violation to `conflict`. For slugs it looks up the holder so the hint can say whether it is in the trash. */
 async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | null, selfId: string): Promise<unknown> {
   if (!isUniqueViolation(e)) return e;
   const msg = d1ErrorText(e as Error);
   if (!/slug/i.test(msg)) return new FemtoError("conflict", "An entry with the same id already exists");
-  // A submitter is told only that the slug is taken: nothing about the entry holding it (it reads as a visitor).
-  if (roleIn(ctx, c.name) === "submitter") {
-    return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint: "Use a different slug." });
-  }
   const holder = await ctx.db
-    .prepare("SELECT deleted_at FROM entries WHERE collection_id = ? AND slug = ? AND id != ?")
-    .bind(c.id, slug, selfId).first<{ deleted_at: string | null }>();
-  return new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, {
-    hint: holder?.deleted_at
-      ? SLUG_IN_TRASH_HINT
-      : "Use a different slug.",
-  });
+    .prepare("SELECT status, created_by, deleted_at FROM entries WHERE collection_id = ? AND slug = ? AND id != ?")
+    .bind(c.id, slug, selfId).first<{ status: Status; created_by: string | null; deleted_at: string | null }>();
+  return slugTaken(c, slug!, slugHint(ctx, c, holder));
 }
 
 /** The last statement of every write batch: the saved row, so nothing is read after the write. */
@@ -572,7 +579,8 @@ export async function restoreRevision(
     });
   }
   if (window.length) throw invalidWindow(window);
-  throwUniqueIssues(c, data, unique);
+  const taken = uniqueIssues(c, data, unique, holderReadable(ctx, c.name));
+  if (taken) throw taken;
   return saveRow(ctx, c, {
     id: row.id, row, refs: v.refs, checked: lookups, at: ctx.now().toISOString(),
     change: { data, status: row.status, slug: rev.slug, publishedAt, unpublishAt },

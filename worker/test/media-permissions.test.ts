@@ -395,7 +395,7 @@ describe("a scoped user's media rights are a contributor's", () => {
     await createCollection(admin(), { name: "payroll", fields: [{ name: "title", type: "text" }, { name: "photo", type: "image" }] });
     const [inDraft, inNews] = [await upload(t()), await upload(t())];
     await createEntry(admin(), "payroll", { data: { photo: inDraft }, slug: "secret-p" });
-    await createEntry(admin(), "news", { data: { photo: inNews }, slug: "n4" });
+    await createEntry(admin(), "news", { data: { photo: inNews }, slug: "n4", status: "published" });
     const err = await trashMediaMany(t(), [inDraft, inNews]).catch((e: unknown) => e);
     expect(err).toMatchObject({
       code: "forbidden",

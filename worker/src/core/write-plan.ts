@@ -7,9 +7,9 @@ import { isObject, SLUG_RE } from "./ids";
 import type { RefLookups } from "./lookups";
 import { acceptMatches } from "./media";
 import { revisionStatements } from "./revisions";
-import { roleIn } from "./role-table";
+import { holderReadable, roleIn } from "./role-table";
 import type { Collection, FieldDef, Status } from "./types";
-import { uniqueGuard, uniqueIssues } from "./unique";
+import { uniqueGuard, uniqueIssues, type HolderReadable } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
 
 /**
@@ -176,10 +176,11 @@ const needRow = (row: EntryRow | null, op: string): EntryRow => {
  */
 export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: WriteOp): PlanStart {
   const now = ctx.now().toISOString();
+  const readable = holderReadable(ctx, c.name);
   switch (op.op) {
-    case "create": return startCreate(c, op.input, op.id, now, roleIn(ctx, c.name) === "submitter");
-    case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now);
-    case "publish": return startPublish(c, needRow(row, op.op), op, now);
+    case "create": return startCreate(c, op.input, op.id, now, roleIn(ctx, c.name) === "submitter", readable);
+    case "edit": return startEdit(ctx, c, needRow(row, op.op), op.patch, op.status, now, readable);
+    case "publish": return startPublish(c, needRow(row, op.op), op, now, readable);
     case "unpublish": {
       const r = needRow(row, op.op);
       const w: PlannedWrite = {
@@ -189,16 +190,15 @@ export function startWrite(ctx: Ctx, c: Collection, row: EntryRow | null, op: Wr
       // Unpublishing does not check the data, so a duplicate from before `unique` never blocks it.
       return { refs: undefined, store: null, finish: () => w };
     }
-    case "put": return startPut(ctx, c, needRow(row, op.op), op.data, op.status, now);
+    case "put": return startPut(ctx, c, needRow(row, op.op), op.data, op.status, now, readable);
   }
 }
 
 /**
- * `submitter`: the caller is a submitter, which means three things here. A unique conflict does not name the entry holding
- * the value (see uniqueIssues). Required fields are checked on a draft too: a submitter's draft is all it ever sends, so it
+ * `submitter`: the caller is a submitter, which means two things here. Required fields are checked on a draft too: a submitter's draft is all it ever sends, so it
  * must be whole. The caller may open no private file, so a file's issue names it by id only (see refIssues).
  */
-function startCreate(c: Collection, input: EntryInput, id: string, now: string, submitter: boolean): PlanStart {
+function startCreate(c: Collection, input: EntryInput, id: string, now: string, submitter: boolean, readable: HolderReadable): PlanStart {
   const status: Status = input.status ?? "draft";
   const slug = parseSlug(input.slug);
   const pubAt = parsePublishedAt(input.publishedAt);
@@ -215,7 +215,7 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string, 
     finish: ({ lookups, unique }) => {
       const all = [...issues, ...refIssues(v.refs, lookups, submitter), ...ledgerIssues(c.fields, v.data)];
       if (all.length) return invalidWindow(all);
-      return uniqueIssues(c, v.data, unique, !submitter) ?? {
+      return uniqueIssues(c, v.data, unique, readable) ?? {
         id, row: null, refs: v.refs, checked: lookups, at: now,
         change: { data: v.data, status, slug: slug.value, publishedAt, unpublishAt: unpubAt.value },
       };
@@ -230,7 +230,9 @@ function startCreate(c: Collection, input: EntryInput, id: string, now: string, 
  * Errors come in PATCH order (slug and dates, the patch's types and references, the merged data, a ledger line's group,
  * unique values), then the publish checks.
  */
-function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, status: Status | undefined, now: string): PlanStart {
+function startEdit(
+  ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, status: Status | undefined, now: string, readable: HolderReadable,
+): PlanStart {
   assertCanEdit(ctx, owned(row), c.name);
   const result: Status = status ?? row.status;
   const publishes = result === "published" && row.status !== "published";
@@ -284,7 +286,7 @@ function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, st
       if (merged.issues.length) return invalid(merged.issues);
       const line = ledgerIssues(c.fields, data);
       if (line.length) return invalid(line);
-      const u = uniqueIssues(c, data, unique);
+      const u = uniqueIssues(c, data, unique, readable);
       if (u) return u;
       if (publishes) {
         const late = [...publishDateIssues(publishedAt, unpubAt.value, now), ...refIssues(merged.refs, lookups)];
@@ -303,7 +305,7 @@ function startEdit(ctx: Ctx, c: Collection, row: EntryRow, patch: EntryPatch, st
  * `unpublishAt` sets when it stops being shown (null clears it); without it the stored one is kept.
  */
 function startPublish(
-  c: Collection, row: EntryRow, op: { publishedAt?: string; unpublishAt?: string | null }, now: string,
+  c: Collection, row: EntryRow, op: { publishedAt?: string; unpublishAt?: string | null }, now: string, readable: HolderReadable,
 ): PlanStart {
   const stored = storedData(row);
   const pubAt = parsePublishedAt(op.publishedAt);
@@ -322,7 +324,7 @@ function startPublish(
     finish: ({ lookups, unique }) => {
       const all = [...issues, ...refIssues(v.refs, lookups), ...ledgerIssues(c.fields, data)];
       if (all.length) return invalidWindow(all);
-      return uniqueIssues(c, data, unique) ?? {
+      return uniqueIssues(c, data, unique, readable) ?? {
         id: row.id, row, refs: v.refs, checked: lookups, at: now,
         change: { data, status: "published", slug: row.slug, publishedAt, unpublishAt: unpubAt.value },
       };
@@ -331,7 +333,9 @@ function startPublish(
 }
 
 /** PUT on a single collection's entry: the edit rule for its status, plus publish to change the status. */
-function startPut(ctx: Ctx, c: Collection, row: EntryRow, input: unknown, status: Status | undefined, now: string): PlanStart {
+function startPut(
+  ctx: Ctx, c: Collection, row: EntryRow, input: unknown, status: Status | undefined, now: string, readable: HolderReadable,
+): PlanStart {
   assertCanEdit(ctx, owned(row), c.name);
   if (status !== undefined && status !== row.status) assertCanPublish(ctx, c.name);
   const result = status ?? row.status;
@@ -343,7 +347,7 @@ function startPut(ctx: Ctx, c: Collection, row: EntryRow, input: unknown, status
     finish: ({ lookups, unique }) => {
       const issues = [...v.issues, ...refIssues(v.refs, lookups)];
       if (issues.length) return invalidWindow(issues);
-      return uniqueIssues(c, data, unique) ?? {
+      return uniqueIssues(c, data, unique, readable) ?? {
         id: row.id, row, refs: v.refs, checked: lookups, at: now,
         change: {
           data, status: result, slug: row.slug,

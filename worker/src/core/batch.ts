@@ -4,7 +4,7 @@ import { balanceAssertion, guardRefusal, ledgerOf, lineOf, touchedGroups, type L
 import { collectionFrom, collectionStatement, definitionGuardOf } from "./collections";
 import type { Ctx } from "./context";
 import { d1ErrorText } from "./d1";
-import { SLUG_IN_TRASH_HINT, canRead, draftRefWarnings, entryActivity, readFacts, type EntryRow } from "./entries";
+import { canRead, slugHint, slugTaken, draftRefWarnings, entryActivity, readFacts, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
@@ -104,13 +104,12 @@ export function batchCollection(ctx: Ctx, collection: string, reads: D1Result[])
 
 /** The check of one unique field for every item's value (ledger 13); it must plan onto entries_unique_<field>. */
 export const batchUniqueSql = (field: string): string =>
-  `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at, json_extract(e.data, '$.${field}') AS v FROM entries e ` +
+  `SELECT e.id AS id, e.slug AS slug, e.deleted_at AS deleted_at, e.status AS status, e.created_by AS created_by, ` +
+  `json_extract(e.data, '$.${field}') AS v FROM entries e ` +
   `WHERE e.collection_id = ? AND json_extract(e.data, '$.${field}') IN (SELECT value FROM json_each(?))`;
 
 const SWAP_HINT = "Another item of this batch moves this value away from the entry that holds it, but items are saved in order, " +
   "so a swap cannot be saved in one batch. Do it in two batches: first move one entry to a temporary value, then set the final values.";
-const slugTaken = (c: Collection, slug: string, hint: string) =>
-  new FemtoError("conflict", `slug "${slug}" is already in use in collection "${c.name}"`, { hint });
 
 const itemError = (index: number, e: FemtoError): ItemError => ({
   index, code: e.code, message: e.message, ...(e.issues ? { issues: e.issues } : {}), ...(e.hint ? { hint: e.hint } : {}),
@@ -197,10 +196,11 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     }
     const slug = item.slug as string;
     const row = bySlug.get(slug);
-    if (row?.deleted_at) return void errors.set(index, slugTaken(c, slug, SLUG_IN_TRASH_HINT));
+    // Readable first, a trashed holder included: another's draft in the trash is not told of as being in the trash.
     if (row && !readable(row)) {
-      return void errors.set(index, create ? slugTaken(c, slug, "Use a different slug.") : entryNotFound(c.name, slug));
+      return void errors.set(index, create ? slugTaken(c, slug, slugHint(ctx, c, row)) : entryNotFound(c.name, slug));
     }
+    if (row?.deleted_at) return void errors.set(index, slugTaken(c, slug, slugHint(ctx, c, row)));
     if (row) return void slots.push({ index, item, row, id: row.id });
     if (create) return void slots.push({ index, item, row: null, id: newId("e") });
     const was = former.get(slug);
@@ -267,7 +267,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   const uniqueAsked = uniqueFields.filter((f) => wanted.get(f)!.length > 0);
   const lookupsAsked = media.length > 0 || entries.length > 0;
   let lookups: RefLookups = noLookups();
-  const holders = new Map<string, { id: string; slug: string | null; deleted_at: string | null; v: unknown }[]>();
+  const holders = new Map<string, { id: string; slug: string | null; deleted_at: string | null; status: Status; created_by: string | null; v: unknown }[]>();
   if (planned.length && (lookupsAsked || uniqueAsked.length)) {
     const results = await ctx.db.batch([
       ...(lookupsAsked ? lookupStatements(ctx.db, { media, entries, users: [] }, mediaOfCollectionSql(c.name)) : []),
@@ -291,7 +291,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
 
   // The holders of each unique value, by field and value key (built once: comparing every item with every holder was
   // O(n²) JSON.stringify, most of a 1,000-item batch's CPU).
-  type Holder = { id: string; slug: string | null; deleted_at: string | null; v: unknown };
+  type Holder = { id: string; slug: string | null; deleted_at: string | null; status: Status; created_by: string | null; v: unknown };
   const heldBy = new Map<string, Map<string, Holder[]>>();
   for (const [f, list] of holders) {
     const byValue = new Map<string, Holder[]>();
@@ -360,7 +360,7 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     const holder = to !== null && to !== (s.row?.slug ?? null) ? bySlug.get(to) : undefined;
     if (holder && holder.id !== s.id) {
       const other = byEntry.get(holder.id);
-      errors.set(s.index, slugTaken(c, to!, other && other.slug !== to ? SWAP_HINT : holder.deleted_at ? SLUG_IN_TRASH_HINT : "Use a different slug."));
+      errors.set(s.index, slugTaken(c, to!, other && other.slug !== to ? SWAP_HINT : slugHint(ctx, c, holder)));
       continue;
     }
     writes.set(s.index, done);

@@ -10,7 +10,7 @@ import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
 import { entryTitle } from "./revisions";
-import { assertRoleIn, collectionsAtLeast, collectionsSql, readsAsUnknown, roleIn } from "./role-table";
+import { assertRoleIn, collectionsAtLeast, collectionsSql, holderReadable, readsAsUnknown, roleIn } from "./role-table";
 import { isStaff } from "./roles";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
@@ -269,10 +269,13 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
       if ((await notOwn(ctx, [id])).length) {
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media it uploaded (not ${id})`, { hint: askEditor(ctx) });
       }
-      const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name ${inUseFrom([id])} LIMIT 1`).first<{ id: string; slug: string | null; name: string }>();
+      const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name, e.status, e.created_by ${inUseFrom([id])} LIMIT 1`)
+        .first<{ id: string; slug: string | null; name: string; status: Status; created_by: string | null }>();
       if (use) {
-        // Named only where the caller is staff: a reader there does not see drafts or trashed entries.
-        const by = isStaff(roleIn(ctx, use.name)) ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
+        // Named only where the caller is staff and may read the entry: a reader does not see drafts or trashed entries.
+        const by = !isStaff(roleIn(ctx, use.name)) ? "an entry in another collection"
+          : holderReadable(ctx, use.name)({ status: use.status, createdBy: use.created_by }) ? `${use.name}/${use.slug ?? use.id}`
+          : "an entry you cannot read";
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media no entry uses (${id} is used by ${by})`, {
           hint: askEditor(ctx),
         });

@@ -1482,7 +1482,7 @@ describe("the activity log over HTTP", () => {
     expect(unknown.status).toBe(400);
     expect((await json(unknown)).error).toEqual({
       code: "bad_request", message: 'Unknown query parameter "order"',
-      hint: "This request takes: since, until, user, action, collection, target, limit, offset (names that start with _ are ignored).",
+      hint: "This request takes: since, until, user, action, collection, target, limit, offset, after (names that start with _ are ignored).",
     });
     const badLimit = await api("GET", "/api/activity?limit=abc", { key: K });
     expect(badLimit.status).toBe(400);

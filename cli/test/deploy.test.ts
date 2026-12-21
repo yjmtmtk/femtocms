@@ -1358,9 +1358,9 @@ describe("package", () => {
     expect(pkg.optionalDependencies).toBeUndefined();
   });
 
-  it("requires the Node versions cf requires, and is version 0.37.1", () => {
+  it("requires the Node versions cf requires, and is version 0.38.0", () => {
     expect(pkg.engines.node).toBe("^22.23.0 || ^24.22.0 || >=26.12.0");
-    expect(pkg.version).toBe("0.37.1");
+    expect(pkg.version).toBe("0.38.0");
   });
 });
 

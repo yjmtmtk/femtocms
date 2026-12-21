@@ -158,9 +158,13 @@ export function entryAction(before: { status: Status } | null, after: { status: 
 
 // --- reading -----------------------------------------------------------------------------------------------------------
 
-/** The filters and page of a read. `since` is inclusive, `until` exclusive. */
+/**
+ * The filters and page of a read. `since` is inclusive, `until` exclusive. `after` (a row id) reads the rows after it, oldest
+ * first, and never goes with `offset`.
+ */
 export interface ActivityParams {
   since?: string; until?: string; user?: string; action?: string; collection?: string; target?: string; limit?: number; offset?: number;
+  after?: number;
 }
 
 /** One row as the API shows it: `user` is the name at the time, `detail` parsed, absent values null. */
@@ -170,18 +174,40 @@ export interface ActivityItem {
   detail: Record<string, unknown> | null;
 }
 
+/** A page of the log newest first, by offset. (Type aliases, not interfaces: the MCP tools take them as plain records.) */
+export type ActivityOffsetPage = { items: ActivityItem[]; limit: number; offset: number; hasMore: boolean; nextOffset?: number };
+
+/**
+ * A page of the log after a row id, oldest first. `nextAfter` is where the next look starts: the last row returned when the
+ * page filled up, else the last row examined (it may be a row the caller does not read), or `after` when nothing lies past it.
+ * `hasMore`: rows lay past `nextAfter` when the read ran.
+ */
+export type ActivityAfterPage = { items: ActivityItem[]; limit: number; after: number; nextAfter: number; hasMore: boolean };
+
 export const ACTIVITY_DEFAULT_LIMIT = 50;
+
+/** A mistaken `after`, in the query or in a call. */
+function badAfter(received: string): FemtoError {
+  return new FemtoError("bad_request", `Invalid after (received "${received}")`, {
+    hint: "after is the nextAfter of an earlier answer: a row id, a whole number (0 starts at the oldest row kept).",
+  });
+}
 
 /** The areas an `action` filter may name as a prefix: `entry.`, `collection.`, ... */
 const AREAS = [...new Set(ACTIONS.map((a) => a.slice(0, a.indexOf(".") + 1)))];
 
-/** The filters of GET /api/activity. limit and offset are integers, refused like a list's. */
+/** The filters of GET /api/activity. limit and offset are integers, refused like a list's; after is digits only. */
 export function activityParams(query: URLSearchParams): ActivityParams {
   const { limit, offset } = parseListParams(query); // the other names of this read are not list names, so it reads only these two
   const params: ActivityParams = { limit, offset };
   for (const name of ["since", "until", "user", "action", "collection", "target"] as const) {
     const value = query.get(name);
     if (value !== null) params[name] = value;
+  }
+  const after = query.get("after");
+  if (after !== null) {
+    if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) throw badAfter(after);
+    params.after = Number(after);
   }
   return params;
 }
@@ -214,7 +240,9 @@ function unionAll(selects: string[]): string {
 }
 
 /**
- * What happened, newest first, one page, as far as the caller may read. Every key but a submitter's reads the log.
+ * What happened, newest first, one page, as far as the caller may read. Every key but a submitter's reads the log. With
+ * `after`, the rows after that row id instead, oldest first, among at most the site's list maximum rows examined (one look's work is
+ * bounded however much happened since); the same rows are read, by the same rule.
  *
  * Everyone reads the rows about themselves (own rows): the key rows (key.create, key.revoke, key.connect, key.update,
  * key.refuse, key.redeem, key.reuse, key.rotate) whose key is one of their own keys (child and app keys included), and the
@@ -238,10 +266,15 @@ function unionAll(selects: string[]): string {
  * the acting key is their own: the rule that hides admin and reader keys from them elsewhere. An admin sees everything. A ''
  * collection reads as null for everyone.
  */
-export async function listActivity(
-  ctx: Ctx, params: ActivityParams,
-): Promise<{ items: ActivityItem[]; limit: number; offset: number; hasMore: boolean; nextOffset?: number }> {
+export async function listActivity(ctx: Ctx, params: ActivityParams): Promise<ActivityOffsetPage | ActivityAfterPage> {
   if (ctx.role === "public" || ctx.role === "submitter") assertStaff(ctx); // 401 without a key; a submitter's key reads nothing
+  const after = params.after;
+  if (after !== undefined) {
+    if (!Number.isSafeInteger(after) || after < 0) throw badAfter(String(after));
+    if (params.offset !== undefined) {
+      throw new FemtoError("bad_request", "after and offset do not go together", { hint: "after continues from nextAfter; drop offset." });
+    }
+  }
   let where: string[] = [];
   // Numbered parameters: a read by branches repeats the filters in every branch, and D1 takes at most 100 bound values. A
   // parameter is made only where it is used (once), since D1 refuses a value the statement does not take.
@@ -280,7 +313,8 @@ export async function listActivity(
   // Every target type named, so the lookup is a search of activity_target (target_type, target_id), not a walk of the log.
   if (params.target !== undefined) where.push(`a.target_type IN (${TARGET_TYPES.map((t) => `'${t}'`).join(", ")}) AND a.target_id = ${param(params.target)}`);
 
-  const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, capsOf(ctx.env).list);
+  const windowSize = capsOf(ctx.env).list;
+  const limit = clampInt(params.limit, ACTIVITY_DEFAULT_LIMIT, 1, windowSize);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const order = "ORDER BY a.at DESC, a.id DESC";
   const whereSql = (terms: string[]) => (terms.length ? ` WHERE ${terms.join(" AND ")}` : "");
@@ -365,8 +399,9 @@ export async function listActivity(
       }
       if (hasBand) staff.push(bandWalk());
       where = walk();
-    } else if (params.target !== undefined) {
-      // A target's rows are few, found by activity_target.
+    } else if (params.target !== undefined || after !== undefined) {
+      // A target's rows are few, found by activity_target; an after read examines at most its window of rows. Both walk the
+      // rows with every term per row, never by the branches below.
       if (reads) {
         staff.push(`(a.collection IN (SELECT value FROM json_each(${param(JSON.stringify(set.only))})) OR (a.target_type = 'media' AND a.collection IS NULL))`);
         if (hasBand) staff.push(bandWalk());
@@ -404,18 +439,48 @@ export async function listActivity(
   const columns =
     `a.id, a.at, a.user_id, a.user_name, ${keyId} AS key_id, ${connection} AS connection, a.message, a.action, a.target_type, ` +
     "a.target_id, NULLIF(a.collection, '') AS collection, a.label, a.detail";
+  const item = (r: ActivityDbRow): ActivityItem => ({
+    id: r.id, at: r.at, action: r.action, targetType: r.target_type, targetId: r.target_id, collection: r.collection, label: r.label,
+    user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection, message: r.message,
+    detail: r.detail === null ? null : (JSON.parse(r.detail) as Record<string, unknown>),
+  });
+
+  if (after !== undefined) {
+    // The window: the next rows by id (a search of the primary key), the caller's terms applied to them, the first `limit`
+    // that pass. The edge says where the window ended (null: nothing past `after`) and whether rows lie past it; one batch,
+    // so both see the same log.
+    const pageSql =
+      `SELECT ${columns} FROM (SELECT * FROM activity WHERE id > ${param(after)} ORDER BY id LIMIT ${param(windowSize)}) a${whereSql(where)} ` +
+      `ORDER BY a.id LIMIT ${param(limit)}`;
+    const edge = ctx.db
+      .prepare(
+        "SELECT e.last, EXISTS (SELECT 1 FROM activity x WHERE x.id > e.last) AS more, (SELECT max(id) FROM activity) AS newest " +
+          "FROM (SELECT max(id) AS last FROM (SELECT id FROM activity WHERE id > ?1 ORDER BY id LIMIT ?2)) e",
+      )
+      .bind(after, windowSize);
+    const [pageResult, edgeResult] = await ctx.db.batch([ctx.db.prepare(pageSql).bind(...binds), edge]);
+    const { last, more, newest } = edgeResult!.results[0] as { last: number | null; more: number | null; newest: number | null };
+    // Ids only grow (retention removes the oldest rows), so an `after` past the newest row comes from another log: a site
+    // recreated since the value was kept. Refused, so the caller does not wait in silence until the new log passes it.
+    if (after > (newest ?? 0)) {
+      throw new FemtoError("bad_request", `after ${after} is past the newest row (${newest ?? "none yet"})`, {
+        hint: "The log was probably started again (a recreated site). Drop the kept value and start again: read without after " +
+          "and go on from the newest row's id, or use after=0.",
+      });
+    }
+    const items = (pageResult!.results as ActivityDbRow[]).map(item);
+    if (items.length === limit) {
+      const nextAfter = items.at(-1)!.id;
+      return { items, limit, after, nextAfter, hasMore: last !== null && (nextAfter < last || more === 1) };
+    }
+    return { items, limit, after, nextAfter: last ?? after, hasMore: more === 1 };
+  }
+
   const sql = union
     ? `${shared}SELECT ${columns} FROM (SELECT id, at FROM (${unionAll(union)}) ORDER BY at DESC, id DESC LIMIT ${param(limit + 1)} ` +
       `OFFSET ${param(offset)}) p JOIN activity a ON a.id = p.id ORDER BY p.at DESC, p.id DESC`
     : `SELECT ${columns} FROM activity a${whereSql(where)} ${order} LIMIT ${param(limit + 1)} OFFSET ${param(offset)}`;
   const page = ctx.db.prepare(sql).bind(...binds);
   const { rows, hasMore } = await runPage<ActivityDbRow>(ctx.db, page, limit);
-  return {
-    items: rows.map((r) => ({
-      id: r.id, at: r.at, action: r.action, targetType: r.target_type, targetId: r.target_id, collection: r.collection, label: r.label,
-      user: r.user_name, userId: r.user_id, keyId: r.key_id, connection: r.connection, message: r.message,
-      detail: r.detail === null ? null : (JSON.parse(r.detail) as Record<string, unknown>),
-    })),
-    limit, offset, hasMore, ...(hasMore && { nextOffset: offset + rows.length }),
-  };
+  return { items: rows.map(item), limit, offset, hasMore, ...(hasMore && { nextOffset: offset + rows.length }) };
 }

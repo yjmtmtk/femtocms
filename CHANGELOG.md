@@ -2,6 +2,19 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.38.0 (2026-12-22)
+
+Reading the log from where you left off. An AI that works with others can now see exactly what changed since its last look, cheaply, by passing back the row id the last answer gave it. femtocms still notifies no one: each AI looks by itself. No database change.
+
+### Added
+
+- **`after` on the activity log.** `GET /api/activity?after=<id>`, `femtocms activity --after <id>` and MCP `list_activity` with `after` read the rows after that row id, oldest first, as far as the caller may read (the same rule as before). The answer is `{ items, limit, after, nextAfter, hasMore }`: pass `nextAfter` back next time to get every later row exactly once, with no gap and no repeat, however many rows arrive meanwhile. `nextAfter` is the last row returned when the page filled up, else the last row examined, else `after` itself; `hasMore: true` means rows lay past it, so look again now. `after=0` starts at the oldest row kept. It goes with every filter and `limit`.
+- **A bounded look.** One request examines at most as many rows past `after` as the site's list maximum (1,000 on Workers Paid, 100 on Free), so a look over rows the caller cannot read may return no items yet move `nextAfter` on, and rows it cannot read are not examined again on the next look. Measured locally, a look with nothing new reads 2 database rows, a look over 20 new rows about 41 to 43, and a whole window at most about twice the window. `nextAfter` may be the id of a row the caller cannot read: it shows that something happened after the caller's last readable row, never what or where (the ids of readable rows already show gaps).
+- **Refused, never ignored.** An `after` that is not a whole number of 0 or more is `400 bad_request` (`Invalid after (received "<value>")`), and `after` with `offset` is `400 bad_request` (`after and offset do not go together`, hint `after continues from nextAfter; drop offset.`), and an `after` beyond the newest row is `400 bad_request` (`after <n> is past the newest row (<newest id>)`, with a hint to drop the kept value: ids only grow, so it comes from a recreated site), on every channel; over MCP the tool's schema refuses a fraction or text first (still refused, with the SDK's schema error).
+- **CLI.** `femtocms activity --after <id>` prints the rows oldest first and, last, `Next: --after <n>`, with ` (more waiting: run it again now)` when `hasMore` is true; with nothing new, `(none)` and the `Next:` line. `--json` prints the answer.
+- **MCP.** `list_activity` takes `after`, and the instructions tell the AI to pass the `nextAfter` it kept and keep the new one where it keeps its notes (never in a public place).
+- **Docs:** "Checking for changes" and "How to look" in the [reference](docs/reference.md)'s Activity log (femtocms does not notify; an AI in a chat looks at the start of its work, an always-on program every few minutes; keep `nextAfter` with your other notes, never in a public place; `hasMore` means look again now), the CLI, HTTP API and MCP sections, the README command table, and `femtocms guide` (one line on `--after`).
+
 ## 0.37.1 (2026-12-22)
 
 A speed fix for lists of files. No database change.

@@ -782,7 +782,7 @@ describe("roles", () => {
       const { tools } = await client.listTools();
       const tool = tools.find((t) => t.name === "list_activity")!;
       expect(tool.annotations?.readOnlyHint).toBe(true);
-      expect(Object.keys(tool.inputSchema.properties!).sort()).toEqual(["action", "collection", "limit", "offset", "since", "target", "until", "user"]);
+      expect(Object.keys(tool.inputSchema.properties!).sort()).toEqual(["action", "after", "collection", "limit", "offset", "since", "target", "until", "user"]);
       expect((tool.inputSchema.properties as Record<string, { description?: string }>).limit!.description).toContain("1-100 on this site");
       expect(client.getInstructions()).toContain("list_activity");
     }
@@ -798,6 +798,30 @@ describe("roles", () => {
     const { items } = (await call(client, "list_activity", { target: created.id })).structuredContent;
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ action: "entry.create", user: "hanako", message: "first draft", keyId: null, connection: null });
+  });
+
+  it("list_activity takes after and answers nextAfter and hasMore", async () => {
+    const client = await connect(K);
+    await call(client, "create_collection", news);
+    await call(client, "create_entry", { collection: "news", data: { title: "a" }, message: "one" });
+    await call(client, "create_entry", { collection: "news", data: { title: "b" }, message: "two" });
+    const first = (await call(client, "list_activity", { after: 0, limit: 2 })).structuredContent;
+    expect(first.items).toHaveLength(2);
+    expect(first.items[0].id).toBeLessThan(first.items[1].id);
+    expect(first).toMatchObject({ limit: 2, after: 0, nextAfter: first.items[1].id, hasMore: true });
+    const rest = (await call(client, "list_activity", { after: first.nextAfter, limit: 100 })).structuredContent;
+    expect(rest.items.every((i: Out) => i.id > first.nextAfter)).toBe(true);
+    expect(rest.items).toHaveLength(1);
+    expect(rest.nextAfter).toBe(rest.items.at(-1).id);
+    expect(rest.hasMore).toBe(false);
+    const bad = await call(client, "list_activity", { after: -1 });
+    expect(bad.isError).toBe(true);
+    expect(JSON.parse(bad.content[0].text).error).toMatchObject({ code: "bad_request", message: 'Invalid after (received "-1")' });
+    const both = await call(client, "list_activity", { after: 1, offset: 0 });
+    expect(both.isError).toBe(true);
+    expect(JSON.parse(both.content[0].text).error).toMatchObject({
+      code: "bad_request", message: "after and offset do not go together", hint: "after continues from nextAfter; drop offset.",
+    });
   });
 
   it("list_activity refuses an unknown argument", async () => {

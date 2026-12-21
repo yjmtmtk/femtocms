@@ -284,7 +284,8 @@ describe("activity log plans", () => {
         if (p === "prepare") {
           return (sql: string) => {
             const stmt = t.prepare(sql);
-            if (!sql.includes("FROM activity a")) return stmt;
+            // The page statement: `FROM activity a`, or in an after read the window `FROM (SELECT * FROM activity WHERE id > …) a`.
+            if (!sql.includes("FROM activity a") && !sql.includes("FROM (SELECT * FROM activity WHERE id >")) return stmt;
             return { bind: (...binds: unknown[]) => ((page = { sql, binds }), stmt.bind(...binds)) };
           };
         }
@@ -368,6 +369,23 @@ describe("activity log plans", () => {
     const target = await activityPlan(reader, { target: "k_1" });
     expect(target, target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
     expect(target, target).not.toMatch(/SCAN a\b/);
+  });
+
+  it("after mode walks the window by rowid without sorting, for every kind of caller", async () => {
+    const callers: [string, Ctx][] = [
+      ["owner", owner()], ["manager", manager()], ["unscoped contributor", contributor()], ["scoped editor", scoped("news")],
+      ["editor with a contributor band", userCtx({ news: "editor", inbox: "contributor" }, "u_co", "co")],
+      ["reader", userCtx("reader", "u_r", "r")],
+    ];
+    for (const params of [{ after: 0 }, { after: 0, target: "e_1" }]) {
+      for (const [label, ctx] of callers) {
+        const p = await activityPlan(ctx, params);
+        const why = `${label} ${JSON.stringify(params)}\n${p}`;
+        expect(p, why).toMatch(/SEARCH activity USING INTEGER PRIMARY KEY \(rowid>\?\)/);
+        expect(p, why).not.toMatch(/TEMP B-TREE(?! FOR json_group_array\(DISTINCT\))/);
+        expect(p, why).not.toMatch(/activity_collection|activity_public_media|activity_at\b/);
+      }
+    }
   });
 
   it("a manager's collection filter searches activity_collection without sorting", async () => {

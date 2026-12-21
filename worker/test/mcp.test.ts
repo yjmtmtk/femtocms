@@ -1246,7 +1246,7 @@ describe("roles", () => {
     }
   });
 
-  it("a contributor's workflow: create, request review, shows up as pending; it cannot publish or edit others' drafts", async () => {
+  it("a contributor's workflow: create, request review, shows up as pending; it cannot publish or find others' drafts", async () => {
     const admin = await connect(K);
     await call(admin, "create_collection", news);
     const adminDraft = (await call(admin, "create_entry", { collection: "news", data: { title: "Boss draft" } })).structuredContent;
@@ -1265,7 +1265,7 @@ describe("roles", () => {
 
     const foreign = await call(client, "update_entry", { collection: "news", id: adminDraft.id, data: { title: "Hijack" } });
     expect(foreign.isError).toBe(true);
-    expect(errorOf(foreign).code).toBe("forbidden");
+    expect(errorOf(foreign).code).toBe("not_found");
 
     // There is no withdraw: a request stays until the entry is published.
     expect((await call(client, "withdraw_review", { collection: "news", id })).isError).toBe(true);

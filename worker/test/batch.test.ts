@@ -285,15 +285,17 @@ describe("batch writes", () => {
     const live = await create({ title: "Live" }, { status: "published" });
     expect((await ok(await batch(contributor, [{ id: own.id, data: { price: 1 } }, { slug: "c-new", create: true, data: { title: "C" } }])))
       .items.map((i: { result: string }) => i.result)).toEqual(["updated", "created"]);
-    for (const item of [
-      { id: other.id, data: { price: 1 } }, { id: live.id, data: { price: 1 } }, { id: own.id, status: "published" },
-      { slug: "c-pub", create: true, data: { title: "P" }, status: "published" },
-    ]) {
+    // Another's draft is not there for a contributor (that item's not_found); the rest are refused.
+    for (const [item, code] of [
+      [{ id: other.id, data: { price: 1 } }, "not_found"], [{ id: live.id, data: { price: 1 } }, "forbidden"],
+      [{ id: own.id, status: "published" }, "forbidden"],
+      [{ slug: "c-pub", create: true, data: { title: "P" }, status: "published" }, "forbidden"],
+    ] as const) {
       const before = await snapshot();
       const res = await batch(contributor, [{ slug: "c-other", create: true, data: { title: "O" } }, item]);
       expect(res.status, JSON.stringify(item)).toBe(422);
       const { error } = await json(res);
-      expect(error.items).toEqual([expect.objectContaining({ index: 1, code: "forbidden" })]);
+      expect(error.items).toEqual([expect.objectContaining({ index: 1, code })]);
       expect(await snapshot()).toEqual(before);
     }
     // The batch itself: readers 403, the public 401, before the collection is named.

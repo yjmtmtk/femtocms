@@ -18,7 +18,7 @@ interface UrlRow {
  * A field that is not a string or a number reads as null (expandHref writes it empty either way); the body is never read.
  */
 async function urlRows(ctx: Ctx, c: Collection, fields: string[], limit: number, now: string): Promise<UrlRow[]> {
-  const { where, binds } = visibleWhere(c, "public", "published", now);
+  const { where, binds } = visibleWhere(c, { role: "public", userId: null }, "published", now);
   const paths = fields.map(f => `$.${f}`); // field names are [A-Za-z][A-Za-z0-9_]*; bound anyway
   const picks = fields.map((_, i) => `, CASE WHEN json_type(data, ?) IN ('text', 'integer', 'real') THEN json_extract(data, ?) END AS f${i}`);
   const sql = `SELECT id, slug, status, published_at, unpublish_at, created_at, updated_at${picks.join("")} FROM entries`

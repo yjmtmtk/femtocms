@@ -75,7 +75,10 @@ export function assertCanCreate(ctx: Ctx, status: Status, collection: string): v
   if (status === "published") assertCanPublish(ctx, collection);
 }
 
-/** Editors, managers and admins edit anything; a contributor edits only drafts it created. */
+/**
+ * Editors, managers and admins edit anything; a contributor edits only drafts it created. Writes by id never bring a
+ * contributor another's draft (it cannot read it: not_found first); a single collection's PUT still does.
+ */
 export function assertCanEdit(ctx: Ctx, entry: Owned, collection: string): void {
   const role = assertStaffIn(ctx, collection);
   if (canPublish(role)) return;

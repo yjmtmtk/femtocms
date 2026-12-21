@@ -1,7 +1,7 @@
 import { assertStaff } from "./access";
 import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
-import type { EntryRow } from "./entries";
+import { canRead, readFacts, type EntryRow } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
 import { newId } from "./ids";
 import { roleIn } from "./role-table";
@@ -164,19 +164,22 @@ function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): R
 }
 
 /**
- * The collection of an entry whose revisions are read: staff only, and only where the caller's role is staff (elsewhere the
- * entry is not found, as a visitor or a reader finds no drafts).
+ * The entry whose revisions are read, with its collection: staff only, and only where the caller's role is staff (elsewhere
+ * the entry is not found, as a visitor or a reader finds no drafts), and only an entry the caller can read (canRead: a
+ * contributor finds no draft of another), live or in the trash.
  */
-async function revisionsTarget(ctx: Ctx, collection: string, idOrSlug: string): Promise<Collection> {
+async function revisionsTarget(ctx: Ctx, collection: string, idOrSlug: string): Promise<{ c: Collection; entry: EntryRow }> {
   assertStaff(ctx);
   if (!isStaff(roleIn(ctx, collection))) throw entryNotFound(collection, idOrSlug);
-  return getCollectionRow(ctx, collection);
+  const c = await getCollectionRow(ctx, collection);
+  const entry = await entryRowWithTrash(ctx, c, idOrSlug);
+  if (!canRead(ctx, c, readFacts(entry))) throw entryNotFound(c.name, idOrSlug);
+  return { c, entry };
 }
 
 /** Staff only. Newest first; an entry in the trash has its revisions listed too. */
 export async function listRevisions(ctx: Ctx, collection: string, idOrSlug: string): Promise<RevisionSummary[]> {
-  const c = await revisionsTarget(ctx, collection, idOrSlug);
-  const entry = await entryRowWithTrash(ctx, c, idOrSlug);
+  const { c, entry } = await revisionsTarget(ctx, collection, idOrSlug);
   const { results } = await ctx.db
     .prepare("SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY replaced_at DESC, rowid DESC")
     .bind(entry.id).all<RevisionRow>();
@@ -185,8 +188,8 @@ export async function listRevisions(ctx: Ctx, collection: string, idOrSlug: stri
 }
 
 export async function getRevision(ctx: Ctx, collection: string, idOrSlug: string, revisionId: string): Promise<Revision> {
-  const c = await revisionsTarget(ctx, collection, idOrSlug);
-  const rev = await revisionRow(ctx, await entryRowWithTrash(ctx, c, idOrSlug), revisionId);
+  const { c, entry } = await revisionsTarget(ctx, collection, idOrSlug);
+  const rev = await revisionRow(ctx, entry, revisionId);
   return {
     ...toSummary(c, rev, await userNames(ctx, [rev.authored_by, rev.replaced_by])), entryId: rev.entry_id, data: JSON.parse(rev.data) as Record<string, unknown>,
     publishedAt: rev.published_at, unpublishAt: rev.unpublish_at,

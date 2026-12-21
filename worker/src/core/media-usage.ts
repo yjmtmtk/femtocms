@@ -5,7 +5,7 @@ import { FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { noRecord } from "./message";
 import { canPublish } from "./roles";
-import { collectionsAtLeast } from "./role-table";
+import { collectionsAtLeast, seesDraftsOf } from "./role-table";
 import { cleanExpiredUploads, FORM_UPLOAD_SQL, mediaTrashLogged, PRUNE_MIN_AGE_MS, sweepOrphanUploads } from "./media-delete";
 import type { Status } from "./types";
 
@@ -66,7 +66,10 @@ export function nextPageSize(largest: number, size: number): number {
   return Math.max(PAGE_MIN, Math.min(PAGE_MAX, 2 * size, Math.floor(PAGE_CHARS / largest)));
 }
 
-interface ScannedEntry { status: Status; deletedAt: string | null; data: string; collection?: string | null }
+interface ScannedEntry { status: Status; deletedAt: string | null; data: string; collection?: string | null; createdBy?: string | null }
+
+/** What `counts` judges a scanned row by: its entry's collection (null when gone), status and creator. */
+interface Counted { collection: string | null; status: Status | null; createdBy: string | null }
 
 /** Reads `sql` (bound to the last rowid and a page size) a page at a time, in rowid order, passing each row to `each`. */
 async function scanPages<T extends { k: number; data: string }>(ctx: Ctx, sql: string, each: (row: T) => void): Promise<void> {
@@ -91,26 +94,29 @@ async function scanPages<T extends { k: number; data: string }>(ctx: Ctx, sql: s
  * `media delete` asks a different question (will a page break) and counts only live entries: see trashMediaMany.
  */
 async function scanForMedia(
-  ctx: Ctx, visit?: (row: ScannedEntry) => void, counts?: (collection: string | null) => boolean,
+  ctx: Ctx, visit?: (row: ScannedEntry) => void, counts?: (row: Counted) => boolean,
 ): Promise<{ used: Set<string>; revisions: number }> {
   const used = new Set<string>();
   const collect = (data: string) => { for (const m of data.matchAll(MEDIA_ID_IN_TEXT)) used.add(m[1]); };
-  // `counts`: only the rows of collections it accepts are visited and counted (the collection name is read only then).
+  // `counts`: only the rows it accepts are visited and counted (the collection name and creator are read only then). A
+  // revision is judged by its entry.
   const named = counts !== undefined;
+  const counted = (r: Partial<Counted> & { status?: Status | null }) =>
+    !named || counts({ collection: r.collection ?? null, status: r.status ?? null, createdBy: r.createdBy ?? null });
   await scanPages<ScannedEntry & { k: number }>(
     ctx,
     named
-      ? "SELECT e.rowid AS k, e.status, e.deleted_at AS deletedAt, e.data, c.name AS collection FROM entries e LEFT JOIN collections c ON c.id = e.collection_id WHERE e.rowid > ? ORDER BY e.rowid LIMIT ?"
+      ? "SELECT e.rowid AS k, e.status, e.deleted_at AS deletedAt, e.data, c.name AS collection, e.created_by AS createdBy FROM entries e LEFT JOIN collections c ON c.id = e.collection_id WHERE e.rowid > ? ORDER BY e.rowid LIMIT ?"
       : "SELECT e.rowid AS k, e.status, e.deleted_at AS deletedAt, e.data FROM entries e WHERE e.rowid > ? ORDER BY e.rowid LIMIT ?",
-    (r) => { collect(r.data); if (!named || counts(r.collection ?? null)) visit?.(r); },
+    (r) => { collect(r.data); if (counted(r)) visit?.(r); },
   );
   let revisions = 0;
-  await scanPages<{ k: number; data: string; collection?: string | null }>(
+  await scanPages<{ k: number; data: string } & Partial<Counted>>(
     ctx,
     named
-      ? "SELECT r.rowid AS k, r.data, c.name AS collection FROM entry_revisions r LEFT JOIN entries e ON e.id = r.entry_id LEFT JOIN collections c ON c.id = e.collection_id WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?"
+      ? "SELECT r.rowid AS k, r.data, c.name AS collection, e.status, e.created_by AS createdBy FROM entry_revisions r LEFT JOIN entries e ON e.id = r.entry_id LEFT JOIN collections c ON c.id = e.collection_id WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?"
       : "SELECT rowid AS k, data FROM entry_revisions WHERE rowid > ? ORDER BY rowid LIMIT ?",
-    (r) => { collect(r.data); if (!named || counts(r.collection ?? null)) revisions++; },
+    (r) => { collect(r.data); if (counted(r)) revisions++; },
   );
   return { used, revisions };
 }
@@ -177,15 +183,21 @@ export async function pruneMedia(ctx: Ctx, opts: { apply?: boolean }): Promise<P
 /**
  * Sizes of the database, media and entries. `unused` is exactly what `pruneMedia` (default options) would list. Entries,
  * revisions and private files count only in the collections the caller reads (a table that leaves some out, such as
- * `payroll: visitor`); public media and the database are the whole site's.
+ * `payroll: visitor`), and where it is a contributor only the published entries and its own drafts (with their
+ * revisions); public media and the database are the whole site's.
  */
 export async function getUsage(ctx: Ctx): Promise<Usage> {
   assertStaff(ctx);
   await cleanExpiredUploads(ctx);
   const set = collectionsAtLeast(ctx, "reader");
-  const reads = set.all && set.except.length === 0
+  const inSet = (c: string | null): c is string => c !== null && (set.all ? !set.except.includes(c) : set.only.includes(c));
+  // A collection where the caller is a contributor counts what it reads there (seesDraftsOf "own").
+  const ownOnly = JSON.stringify(collectionsAtLeast(ctx, "contributor")) !== JSON.stringify(collectionsAtLeast(ctx, "editor"));
+  const own = ctx.user?.id ?? null;
+  const reads = set.all && set.except.length === 0 && !ownOnly
     ? undefined
-    : (c: string | null) => c !== null && (set.all ? !set.except.includes(c) : set.only.includes(c));
+    : (r: Counted) => inSet(r.collection) && (
+      seesDraftsOf(ctx, r.collection) !== "own" || r.status === "published" || (own !== null && r.createdBy === own));
   const entries = { count: 0, drafts: 0, trashed: 0 };
   const { used, revisions } = await scanForMedia(ctx, (e) => {
     if (e.deletedAt !== null) {
@@ -211,7 +223,7 @@ export async function getUsage(ctx: Ctx): Promise<Usage> {
   const none = (): Bucket => ({ count: 0, bytes: 0 });
   const b: Record<"inUse" | "unused" | "recent" | "trashed" | "orphans", Bucket> = { inUse: none(), unused: none(), recent: none(), trashed: none(), orphans: none() };
   for (const m of media.results as { id: string; size: number; created_at: string; deleted_at: string | null; form: number; collection: string | null }[]) {
-    if (reads && m.collection !== null && !reads(m.collection)) continue;
+    if (reads && m.collection !== null && !inSet(m.collection)) continue;
     const k = m.deleted_at !== null ? b.trashed : used.has(m.id) ? b.inUse : m.form === 1 ? b.orphans : m.created_at <= at ? b.unused : b.recent;
     k.count++;
     k.bytes += m.size;

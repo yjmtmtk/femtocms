@@ -465,12 +465,14 @@ describe("contributor and editor keys: media, trash and drafts", () => {
     expect((await json(await api("GET", "/api/media", { key: K }))).items.map((m: { id: string }) => m.id)).toEqual([id]);
   });
 
-  it("a contributor reads drafts and lists the trash; restoring someone else's published entry needs an editor", async () => {
+  it("a contributor reads its own drafts and lists the trash; restoring someone else's published entry needs an editor", async () => {
     await api("POST", "/api/collections", { key: K, body: news });
-    const draft = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "d" } } }));
+    const other = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "o" } } }));
     const published = await json(await api("POST", "/api/news", { key: K, body: { data: { title: "p" }, status: "published" } }));
     const key = await contributor();
+    const draft = await json(await api("POST", "/api/news", { key, body: { data: { title: "d" } } }));
     expect((await api("GET", `/api/news/${draft.id}`, { key })).status).toBe(200);
+    expect((await api("GET", `/api/news/${other.id}`, { key })).status).toBe(404);
     expect((await json(await api("GET", "/api/news?status=all", { key }))).items).toHaveLength(2);
     await api("DELETE", `/api/news/${published.id}`, { key: K });
     expect((await json(await api("GET", "/api/trash", { key }))).items).toEqual([expect.objectContaining({ id: published.id })]);

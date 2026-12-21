@@ -8,6 +8,7 @@
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { cliArg } from "./key-format";
+import type { Viewer } from "./query";
 import { canPublish, describeRoles, expandTable, publicMediaRoleOf, roleOf, roleRank, type Role } from "./roles";
 
 /** The caller's role in `collection`: its table's entry, else `"*"`; "public" for no entry or `visitor`. Without a user, `ctx.role`. */
@@ -19,6 +20,17 @@ export function roleIn(ctx: Ctx, collection: string): Role {
 export function readRoleIn(ctx: Ctx, collection: string): Role {
   const role = roleIn(ctx, collection);
   return role === "submitter" ? "public" : role;
+}
+
+/** Whose drafts the caller reads in `collection`: an editor or above (or an internal context of that role) all, a contributor its own, anyone else none. */
+export function seesDraftsOf(ctx: Ctx, collection: string): "all" | "own" | "none" {
+  const role = readRoleIn(ctx, collection);
+  return canPublish(role) ? "all" : role === "contributor" ? "own" : "none";
+}
+
+/** The caller as the reader of `collection`, for the list filters (visibleWhere). */
+export function viewerIn(ctx: Ctx, collection: string): Viewer {
+  return { role: readRoleIn(ctx, collection), userId: ctx.user?.id ?? null };
 }
 
 /**

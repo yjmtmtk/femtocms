@@ -206,16 +206,19 @@ describe("query plans", () => {
       id: CID, name: "posts", label: null, description: null, kind: "list", public: true, restricted: false, href: null,
       fields: [{ name: "title", type: "text" }, { name: "category", type: "text" }], createdAt: NOW, updatedAt: NOW,
     };
-    const cases: [string, "public" | "admin", Parameters<typeof buildListQuery>[1], string, boolean][] = [
+    const cases: [string, "public" | "admin" | "contributor", Parameters<typeof buildListQuery>[1], string, boolean][] = [
       ["public default", "public", {}, "entries_recent", false],
       ["public sort=-publishedAt", "public", { sort: "-publishedAt" }, "entries_status", false],
       ["staff drafts", "admin", { status: "draft" }, "entries_status \\(collection_id=\\? AND deleted_at=\\? AND status=\\?\\)", true],
+      // A contributor's drafts are its own: the same index, its creator checked on the few drafts it finds.
+      ["contributor drafts", "contributor", { status: "draft" }, "entries_status \\(collection_id=\\? AND deleted_at=\\? AND status=\\?\\)", true],
+      ["contributor all", "contributor", { status: "all" }, "entries_recent", false],
       ["public filtered", "public", { filter: { category: "x" } }, "entries_recent", false],
     ];
     for (const [label, role, params, index, sorts] of cases) {
       for (const limit of [10, 1000]) {
         for (const fields of [undefined, ["title"]]) {
-          const q = buildListQuery(collection, { ...params, limit, fields }, role, NOW, 1000);
+          const q = buildListQuery(collection, { ...params, limit, fields }, { role, userId: role === "contributor" ? "u_co" : null }, NOW, 1000);
           const p = await planOf(q.sql, q.binds);
           expect(p, `${label} ${limit} ${fields}\n${p}`).toMatch(new RegExp(`USING INDEX ${index}`));
           // Drafts in the default order are sorted on purpose (only the few drafts are read), as before.
@@ -232,7 +235,7 @@ describe("query plans", () => {
       createdAt: NOW, updatedAt: NOW,
     };
     const plan = async (params: Parameters<typeof buildListQuery>[1], role: "public" | "admin") => {
-      const q = buildListQuery(collection, params, role, NOW, 100);
+      const q = buildListQuery(collection, params, { role, userId: null }, NOW, 100);
       return planOf(q.sql, q.binds);
     };
     const cases: [string, string, "public" | "admin", Parameters<typeof buildListQuery>[1]][] = [

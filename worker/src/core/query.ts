@@ -413,17 +413,21 @@ export function clampInt(v: number | undefined, fallback: number, min: number, m
   return Math.min(max, Math.max(min, Math.floor(v)));
 }
 
+/** Who reads a collection: the role it reads with (readRoleIn) and its user (null without one), whose own drafts a contributor sees. */
+export interface Viewer { role: Role; userId: string | null }
+
 /**
- * The WHERE clauses (and their binds, the collection id first) for the entries of `collection` that `role` sees when it asks
- * for `requested`, and the status they apply. `now`: an ISO timestamp; outsiders do not see entries published after it, or
- * unpublished before it. `pin`: write the deleted_at and status terms with a unary +, which takes them off the order indexes
- * (see buildListQuery); the rows are the same.
+ * The WHERE clauses (and their binds, the collection id first) for the entries of `collection` that `viewer` sees when it
+ * asks for `requested`, and the status they apply. `now`: an ISO timestamp; outsiders do not see entries published after
+ * it, or unpublished before it. A contributor sees published entries and the drafts its user created (none without a
+ * user). `pin`: write the deleted_at and status terms with a unary +, which takes them off the order indexes (see
+ * buildListQuery); the rows are the same.
  */
 export function visibleWhere(
-  collection: Collection, role: Role, requested: ListStatus, now: string, pin = false,
+  collection: Collection, viewer: Viewer, requested: ListStatus, now: string, pin = false,
 ): { where: string[]; binds: unknown[]; status: ListStatus } {
   // Read keys and the public only ever see published entries, whatever they ask for.
-  const staff = isStaff(role);
+  const staff = isStaff(viewer.role);
   const status = staff ? requested : "published";
   const binds: unknown[] = [collection.id];
   const p = pin ? "+" : "";
@@ -432,6 +436,14 @@ export function visibleWhere(
   else if (status !== "all") {
     where.push(`${p}status = ?`);
     binds.push(status);
+  }
+  if (viewer.role === "contributor" && status !== "published") {
+    // Its own drafts only: a draft list is the drafts its user created; `all` adds them to the published entries.
+    if (viewer.userId === null) where.push(`${p}status = 'published'`);
+    else {
+      where.push(status === "all" ? "(status = 'published' OR created_by = ?)" : "created_by = ?");
+      binds.push(viewer.userId);
+    }
   }
   if (!staff) {
     where.push("published_at <= ?"); // scheduled entries stay hidden until their time
@@ -488,17 +500,17 @@ function pinsFieldIndex(collection: Collection, filter: ListParams["filter"], st
 }
 
 /**
- * The WHERE of a list (joined with AND, without the keyword) and its binds: what `role` sees of `collection` with the
+ * The WHERE of a list (joined with AND, without the keyword) and its binds: what `viewer` sees of `collection` with the
  * params' status (staff; everyone else reads published) and filters, the visibility terms pinned when a field index
  * should win (pinsFieldIndex; `order`: the list's order keys, none for a read without an order). `now` as for visibleWhere.
  */
 export function listWhere(
-  collection: Collection, params: Pick<ListParams, "filter" | "status">, role: Role, now: string, order?: OrderKey[],
+  collection: Collection, params: Pick<ListParams, "filter" | "status">, viewer: Viewer, now: string, order?: OrderKey[],
 ): { whereSql: string; binds: unknown[]; status: ListStatus } {
   const cols = resolveColumns(collection);
-  const requested = isStaff(role) ? params.status ?? "published" : "published";
+  const requested = isStaff(viewer.role) ? params.status ?? "published" : "published";
   const pin = pinsFieldIndex(collection, params.filter, requested, order);
-  const { where, binds, status } = visibleWhere(collection, role, requested, now, pin);
+  const { where, binds, status } = visibleWhere(collection, viewer, requested, now, pin);
   const fixed = binds.length;
   where.push(...filterClauses(cols, params.filter ?? {}, binds, now));
   if (binds.length > MAX_BINDS) {
@@ -508,11 +520,11 @@ export function listWhere(
 }
 
 /** `now`: an ISO timestamp, as for visibleWhere. `maxLimit`: the site's list max (plan.ts), required so no caller forgets it. */
-export function buildListQuery(collection: Collection, params: ListParams, role: Role, now: string, maxLimit: number): ListQuery {
+export function buildListQuery(collection: Collection, params: ListParams, viewer: Viewer, now: string, maxLimit: number): ListQuery {
   const limit = clampInt(params.limit, DEFAULT_LIMIT, 1, maxLimit);
   const offset = clampInt(params.offset, 0, 0, Number.MAX_SAFE_INTEGER);
-  const { keys, byDefault } = orderKeys(resolveColumns(collection), params.sort, isStaff(role));
-  const { whereSql, binds, status } = listWhere(collection, params, role, now, keys);
+  const { keys, byDefault } = orderKeys(resolveColumns(collection), params.sort, isStaff(viewer.role));
+  const { whereSql, binds, status } = listWhere(collection, params, viewer, now, keys);
 
   // A draft or pending list in the default order: by itself the planner walks entries_recent through every live entry to
   // find the few drafts. The unary + takes the first key off that index, so the status equality wins. It cannot change the

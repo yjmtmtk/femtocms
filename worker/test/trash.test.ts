@@ -491,10 +491,14 @@ describe("contributors and editors", () => {
     return e;
   };
 
-  it("contributors and editors list the trash", async () => {
-    const e = await createEntry(admin(), "news", { data: { title: "a" } });
+  it("contributors and editors list the trash; a contributor's holds no draft of another", async () => {
+    const e = await createEntry(admin(), "news", { data: { title: "a" }, status: "published" });
     await trashEntry(admin(), "news", e.id);
     for (const ctx of [hanako(), taro()]) expect((await listTrash(ctx)).map(i => i.id)).toEqual([e.id]);
+    const d = await createEntry(admin(), "news", { data: { title: "d" } });
+    await trashEntry(admin(), "news", d.id);
+    expect((await listTrash(hanako())).map(i => i.id)).toEqual([e.id]);
+    expect((await listTrash(taro())).map(i => i.id).sort()).toEqual([e.id, d.id].sort());
   });
 
   it("a contributor trashes and restores its own draft", async () => {

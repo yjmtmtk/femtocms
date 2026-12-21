@@ -565,19 +565,19 @@ describe("lists with fields read only the named fields", () => {
   });
 
   it("projects the named fields that are fields; names that are not fields never reach the SQL", () => {
-    const q = buildListQuery(all, { fields: ["title", "x'y", "price"] }, "public", "2026-12-01T00:00:00.000Z", 100);
+    const q = buildListQuery(all, { fields: ["title", "x'y", "price"] }, { role: "public", userId: null }, "2026-12-01T00:00:00.000Z", 100);
     expect(q.projected).toBe(true);
     expect(q.sql).toContain("json_object('title', data -> '$.title', 'price', data -> '$.price')");
     expect(q.sql).not.toContain("x'y");
-    expect(buildListQuery(all, {}, "public", "2026-12-01T00:00:00.000Z", 100).projected).toBe(false);
+    expect(buildListQuery(all, {}, { role: "public", userId: null }, "2026-12-01T00:00:00.000Z", 100).projected).toBe(false);
   });
 
   it("more than 63 fields read full rows", () => {
     const many: Collection = { ...news, fields: Array.from({ length: 64 }, (_, i) => ({ name: `f${i}`, type: "text" as const })) };
-    const q = buildListQuery(many, { fields: many.fields.map((f) => f.name) }, "public", "2026-12-01T00:00:00.000Z", 100);
+    const q = buildListQuery(many, { fields: many.fields.map((f) => f.name) }, { role: "public", userId: null }, "2026-12-01T00:00:00.000Z", 100);
     expect(q.projected).toBe(false);
     expect(q.sql).not.toContain("json_object");
-    const fewer = buildListQuery(many, { fields: many.fields.slice(0, 63).map((f) => f.name) }, "public", "2026-12-01T00:00:00.000Z", 100);
+    const fewer = buildListQuery(many, { fields: many.fields.slice(0, 63).map((f) => f.name) }, { role: "public", userId: null }, "2026-12-01T00:00:00.000Z", 100);
     expect(fewer.projected).toBe(true);
   });
 });

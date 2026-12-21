@@ -15,9 +15,8 @@ import {
 import { mediaOfCollectionSql, mediaOpenSql } from "./media-access";
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
-import { isStaff } from "./roles";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
-import { readRoleIn, roleIn } from "./role-table";
+import { readRoleIn, roleIn, seesDraftsOf, viewerIn } from "./role-table";
 import type { Collection, EntryRecord, Status } from "./types";
 import { throwUniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -146,7 +145,7 @@ function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
 /**
  * Writes: a collection where the caller has no role, then readers and the public are turned away before anything about the
  * collection is told (`check`, assertStaffIn by default: both in that order), then a missing collection, then a missing
- * entry. The caller then checks the edit rule.
+ * entry or one the caller cannot read (canRead). The caller then checks the edit rule.
  */
 async function writeTarget(
   ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined,
@@ -155,7 +154,10 @@ async function writeTarget(
   check(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(t, collection);
-  return { c, row: liveRow(t, c, idOrSlug) };
+  const row = liveRow(t, c, idOrSlug);
+  // An entry the caller cannot read (a contributor and another's draft) is not there for its writes either.
+  if (!canRead(ctx, c, readFacts(row))) throw entryNotFound(c.name, idOrSlug);
+  return { c, row };
 }
 
 function assertSingle(c: Collection, verb: string): void {
@@ -166,17 +168,26 @@ function assertSingle(c: Collection, verb: string): void {
   }
 }
 
-// Public may read published entries of public collections; reader: published of any; staff: everything. The role is the
-// one the caller reads this collection with (readRoleIn): where a user's table gives no role, and for a submitter, it is "public".
-// A published entry whose publishedAt is still in the future (scheduled) stays hidden from them until then, and one whose
+// Public may read published entries of public collections; reader: published of any; a contributor: published entries and
+// the drafts its user created; editors and above: everything. The role is the one the caller reads this collection with
+// (readRoleIn): where a user's table gives no role, and for a submitter, it is "public". A published entry whose
+// publishedAt is still in the future (scheduled) stays hidden from readers and the public until then, and one whose
 // unpublishAt has passed (expired) is hidden from then on.
-export function canRead(ctx: Ctx, c: Collection, status: Status, publishedAt: string | null, unpublishAt: string | null): boolean {
-  const role = readRoleIn(ctx, c.name);
-  if (isStaff(role)) return true;
-  if (role === "public" && !c.public) return false;
+export function canRead(
+  ctx: Ctx, c: Pick<Collection, "name" | "public">,
+  row: { status: Status; publishedAt: string | null; unpublishAt: string | null; createdBy: string | null },
+): boolean {
+  const drafts = seesDraftsOf(ctx, c.name);
+  if (drafts === "all") return true;
+  if (drafts === "own") return row.status === "published" || (row.createdBy !== null && row.createdBy === ctx.user?.id);
+  if (readRoleIn(ctx, c.name) === "public" && !c.public) return false;
   const now = ctx.now().toISOString();
-  return status === "published" && publishedAt !== null && publishedAt <= now && (unpublishAt === null || unpublishAt > now);
+  return row.status === "published" && row.publishedAt !== null && row.publishedAt <= now && (row.unpublishAt === null || row.unpublishAt > now);
 }
+
+/** What canRead reads of a stored row. */
+export const readFacts = (r: Pick<EntryRow, "status" | "published_at" | "unpublish_at" | "created_by">) =>
+  ({ status: r.status, publishedAt: r.published_at, unpublishAt: r.unpublish_at, createdBy: r.created_by });
 
 // The collection's columns come aliased c_*, so they do not shadow the entry's.
 const WITH_COLLECTIONS_SQL =
@@ -219,7 +230,7 @@ export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: str
   const label = idOrSlug ?? collection;
   if (readRoleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
   const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
-  if (!row || !canRead(ctx, c, row.status, row.published_at, row.unpublish_at)) throw entryNotFound(collection, label);
+  if (!row || !canRead(ctx, c, readFacts(row))) throw entryNotFound(collection, label);
   return toRecord(row);
 }
 
@@ -238,7 +249,7 @@ export interface ListResult { items: EntryRecord[]; limit: number; offset: numbe
 export async function listEntryRecords(ctx: Ctx, collection: string, params: ListParams, pre?: Collection | null): Promise<ListResult> {
   const c = await getCollection(ctx, collection, pre);
   const now = ctx.now().toISOString();
-  const q = buildListQuery(c, params, readRoleIn(ctx, c.name), now, capsOf(ctx.env).list);
+  const q = buildListQuery(c, params, viewerIn(ctx, c.name), now, capsOf(ctx.env).list);
   const page = ctx.db.prepare(q.sql).bind(...q.binds);
   const { rows, hasMore, total } = await runPage<ListRow>(
     ctx.db, page, q.limit, params.total ? () => ctx.db.prepare(q.countSql).bind(...q.binds) : undefined,
@@ -522,6 +533,7 @@ export async function restoreRevision(
   const c = liveCollection(t, collection);
   // An entry in the trash is not in the Target: only then is it looked up again, to say so.
   const row = t.row ?? (await entryRowWithTrash(ctx, c, idOrSlug));
+  if (!canRead(ctx, c, readFacts(row))) throw entryNotFound(c.name, idOrSlug);
   if (row.deleted_at !== null) {
     throw new FemtoError("not_found", `Entry "${idOrSlug}" is in the trash, so its revisions cannot be restored`, {
       hint: "Restore the entry from the trash first (trash restore <id>, or restore_from_trash over MCP), then restore the revision.",

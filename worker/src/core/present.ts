@@ -207,7 +207,7 @@ async function loadExpanded(
   for (const [key, { field, id }] of keys) {
     const x = byId.get(id);
     const ok = x && x.collection.name === field.collection
-      && canRead(ctx, x.collection, x.record.status, x.record.publishedAt, x.record.unpublishAt);
+      && canRead(ctx, x.collection, x.record);
     refs.set(key, ok ? x : null);
   }
   return { refs };

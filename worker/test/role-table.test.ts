@@ -377,7 +377,7 @@ describe("per collection: media, trash, log", () => {
 
   it('the trash lists entries where the user is contributor or above, and collections only through "*"', async () => {
     const n = await createEntry(admin(), "news", { data: { title: "n" } });
-    const c = await createEntry(admin(), "column", { data: { title: "c" } });
+    const c = await createEntry(admin(), "column", { data: { title: "c" }, status: "published" }); // a contributor's trash holds published entries
     await trashEntry(admin(), "news", n.id);
     await trashEntry(admin(), "column", c.id);
     await createCollection(admin(), { name: "blog", fields: title });

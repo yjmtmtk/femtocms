@@ -4,7 +4,7 @@ import { balanceAssertion, guardRefusal, ledgerOf, lineOf, touchedGroups, type L
 import { collectionFrom, collectionStatement, definitionGuardOf } from "./collections";
 import type { Ctx } from "./context";
 import { d1ErrorText } from "./d1";
-import { SLUG_IN_TRASH_HINT, draftRefWarnings, entryActivity, type EntryRow } from "./entries";
+import { SLUG_IN_TRASH_HINT, canRead, draftRefWarnings, entryActivity, readFacts, type EntryRow } from "./entries";
 import { collectionNotFound, entryNotFound, FemtoError, unknownKeyIssues, type Issue, type ItemError } from "./errors";
 import { isObject, newId, SLUG_RE } from "./ids";
 import { lookupStatements, noLookups, presentIds, readLookups, type RefLookups } from "./lookups";
@@ -82,7 +82,7 @@ export function batchReads(db: D1Database, collection: string, items: unknown[])
     db.prepare(`${ENTRIES_OF} AND e.deleted_at IS NULL AND e.id IN (SELECT value FROM json_each(?))`).bind(collection, JSON.stringify(stringsOf(items, "id"))),
     db.prepare(`${ENTRIES_OF} AND e.slug IN (SELECT value FROM json_each(?))`).bind(collection, slugs),
     db.prepare(
-      "SELECT f.slug, f.entry_id FROM entry_former_slugs f JOIN collections c ON c.id = f.collection_id JOIN entries e ON e.id = f.entry_id " +
+      "SELECT f.slug, f.entry_id, e.status, e.created_by, e.published_at, e.unpublish_at FROM entry_former_slugs f JOIN collections c ON c.id = f.collection_id JOIN entries e ON e.id = f.entry_id " +
         "WHERE c.name = ? AND c.deleted_at IS NULL AND e.deleted_at IS NULL AND f.slug IN (SELECT value FROM json_each(?))",
     ).bind(collection, slugs),
   ];
@@ -172,7 +172,11 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
   const rows = (r: D1Result | undefined) => (r?.results ?? []) as EntryRow[];
   const byId = new Map(rows(reads[1]).map((r) => [r.id, r]));
   const bySlug = new Map(rows(reads[2]).filter((r) => r.slug !== null).map((r) => [r.slug!, r]));
-  const former = new Map(((reads[3]?.results ?? []) as { slug: string; entry_id: string }[]).map((r) => [r.slug, r.entry_id]));
+  // An entry the caller cannot read (a contributor and another's draft) is not there for an item (canRead).
+  type Facts = Parameters<typeof readFacts>[0];
+  const readable = (r: Facts) => canRead(ctx, c, readFacts(r));
+  const former = new Map(((reads[3]?.results ?? []) as (Facts & { slug: string; entry_id: string })[])
+    .filter(readable).map((r) => [r.slug, r.entry_id]));
   const errors = new Map<number, FemtoError>();
   const slots: Slot[] = [];
 
@@ -187,12 +191,15 @@ export async function saveEntries(ctx: Ctx, collection: string, items: unknown[]
     }
     if (item.id !== undefined) {
       const row = byId.get(item.id);
-      if (!row) return void errors.set(index, entryNotFound(c.name, item.id));
+      if (!row || !readable(row)) return void errors.set(index, entryNotFound(c.name, item.id));
       return void slots.push({ index, item, row, id: row.id });
     }
     const slug = item.slug as string;
     const row = bySlug.get(slug);
     if (row?.deleted_at) return void errors.set(index, slugTaken(c, slug, SLUG_IN_TRASH_HINT));
+    if (row && !readable(row)) {
+      return void errors.set(index, create ? slugTaken(c, slug, "Use a different slug.") : entryNotFound(c.name, slug));
+    }
     if (row) return void slots.push({ index, item, row, id: row.id });
     if (create) return void slots.push({ index, item, row: null, id: newId("e") });
     const was = former.get(slug);

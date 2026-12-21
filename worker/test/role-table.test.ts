@@ -325,14 +325,19 @@ describe("per collection: media, trash, log", () => {
     });
     await expect(updateMedia(t, image, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
     expect((await updateMedia(t, newsFile, { alt: "x" })).alt).toBe("x");
-    await expect(updateMedia(t, columnFile, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    await expect(updateMedia(t, columnFile, { alt: "x" })).rejects.toMatchObject({ code: "forbidden", message: expect.stringContaining('you are reader in "column"') });
     expect((await getMediaRecord(t, columnFile)).id).toBe(columnFile);
   });
 
   it('{ "*": editor, payroll: reader } has editor rights on public media, and prune leaves payroll files alone', async () => {
     const t = userCtx({ "*": "editor", payroll: "reader" }, "u_t", "t");
     expect((await updateMedia(t, image, { alt: "x" })).alt).toBe("x");
-    await expect(updateMedia(t, payrollFile, { alt: "x" })).rejects.toMatchObject({ code: "forbidden" });
+    // The refusal names the role in the file's collection, not "*": editor (which this user has).
+    await expect(updateMedia(t, payrollFile, { alt: "x" })).rejects.toMatchObject({
+      code: "forbidden",
+      message: 'Changing a file private to "payroll" (alt text, making it public, replacing the file or restoring a version) requires the editor role or above there: you are reader in "payroll"',
+      hint: 'Upload a new file instead, or ask an editor of "payroll", a manager or an admin to change it.',
+    });
     const pruned = await pruneMedia(t, { apply: true });
     expect(pruned.items.map((i) => i.id).sort()).toEqual([oldPublic, newsFile].sort());
     expect((await getMediaRecord(admin(), payrollFile)).id).toBe(payrollFile); // still live

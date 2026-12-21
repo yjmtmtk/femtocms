@@ -145,9 +145,17 @@ export function assertCanCopyPublic(ctx: Ctx, collection: string): void {
 export function assertCanChangeMedia(ctx: Ctx, collection: string | null): void {
   assertStaff(ctx);
   if (canChangeMediaOf(ctx, collection)) return;
+  if (collection !== null && canPublish(ctx.role)) {
+    // An editor elsewhere ("*": editor with payroll: reader too): what is missing is the role in this file's collection.
+    const role = roleIn(ctx, collection);
+    throw deny(
+      `Changing a file private to "${collection}" (alt text, making it public, replacing the file or restoring a version) requires the editor role or above there: you are ${role === "public" ? "visitor" : role} in "${collection}"`,
+      `Upload a new file instead, or ask an editor of "${collection}", a manager or an admin to change it.`,
+    );
+  }
   throw deny(
     "Changing existing media (alt text, replacing the file or restoring a version) requires the editor, manager or admin role" +
-      (canPublish(ctx.role) ? ' with "*": editor, or in the file\'s collection (media is shared across collections)' : ""),
+      (canPublish(ctx.role) ? ' with "*": editor (public media is shared across collections)' : ""),
     canPublish(ctx.role)
       ? 'An editor in some collections sets alt text when uploading and can upload a new file instead. To change existing media, ask a user with "*": editor, a manager or an admin.'
       : "A contributor sets alt text when uploading and can upload a new file instead. To change existing media, ask an editor, manager or admin.",

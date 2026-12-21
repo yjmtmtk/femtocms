@@ -9,8 +9,8 @@ import { FemtoError, invalid } from "./errors";
 import { MEDIA_ID_RE } from "./ids";
 import { r2Key } from "./media";
 import { hiddenMedia } from "./media-access";
-import { canPublish, type Role } from "./roles";
-import { readRoleIn } from "./role-table";
+import { canPublish, isStaff, type Role } from "./roles";
+import { roleIn } from "./role-table";
 
 const R2_DELETE_BATCH = 1000;
 
@@ -387,8 +387,8 @@ type UseRow = { id: string; slug: string | null; name: string; data: string };
 
 /**
  * The names of the rows that mention each of these ids, at most USES_SHOWN per id, each name once. Rows in collections
- * the caller cannot read (no role there) are counted (distinct entries, distinct field defaults) and named only by
- * inOtherCollections, after the named ones. `add` takes rows in the order they are to be named; `byId` gives the result.
+ * where the caller is not staff (no role, reader or submitter there: drafts, revisions and trashed entries are not theirs to
+ * see) are counted (distinct entries, distinct field defaults) and named only by inOtherCollections, after the named ones. `add` takes rows in the order they are to be named; `byId` gives the result.
  */
 function namedUses(ctx: Ctx, ids: string[]) {
   const uses = new Map<string, string[]>();
@@ -398,7 +398,7 @@ function namedUses(ctx: Ctx, ids: string[]) {
       for (const r of rows) {
         for (const id of ids) {
           if (!r.data.includes(id)) continue;
-          if (readRoleIn(ctx, r.name) === "public") {
+          if (!isStaff(roleIn(ctx, r.name))) {
             elsewhere[kind].set(id, (elsewhere[kind].get(id) ?? new Set()).add(r.id));
             continue;
           }

@@ -10,7 +10,8 @@ import { entryNotFound, FemtoError } from "./errors";
 import { mediaOpenSql } from "./media-access";
 import { askEditor, deleteObjects, dropAllUploads, inUseFrom, mediaObjectKeys, notOwn } from "./media-delete";
 import { entryTitle } from "./revisions";
-import { assertRoleIn, collectionsAtLeast, collectionsSql, readRoleIn } from "./role-table";
+import { assertRoleIn, collectionsAtLeast, collectionsSql, roleIn } from "./role-table";
+import { isStaff } from "./roles";
 import { syncIndexes } from "./sync-indexes";
 import type { FieldDef, Status } from "./types";
 import { bumpPublicSeq } from "./webhook";
@@ -247,7 +248,8 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
       }
       const use = await ctx.db.prepare(`SELECT e.id, e.slug, c.name ${inUseFrom([id])} LIMIT 1`).first<{ id: string; slug: string | null; name: string }>();
       if (use) {
-        const by = readRoleIn(ctx, use.name) !== "public" ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
+        // Named only where the caller is staff: a reader there does not see drafts or trashed entries.
+        const by = isStaff(roleIn(ctx, use.name)) ? `${use.name}/${use.slug ?? use.id}` : "an entry in another collection";
         throw new FemtoError("forbidden", `${limitedMediaWho(ctx)} can restore only media no entry uses (${id} is used by ${by})`, {
           hint: askEditor(ctx),
         });

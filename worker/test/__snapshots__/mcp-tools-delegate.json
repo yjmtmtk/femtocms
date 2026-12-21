@@ -1222,7 +1222,7 @@
           "type": "string"
         },
         "replace": {
-          "description": "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
+          "description": "true also revokes the user's other keys (for a lost or leaked key). Default false.",
           "type": "boolean"
         },
         "message": {

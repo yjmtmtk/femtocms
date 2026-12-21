@@ -63,13 +63,16 @@ const TRASH_NOTE =
 const PRUNE_NOTE = "prune_media finds media no entry uses: show the list to the human, then apply only after they agree.";
 const PERMANENT_NOTE =
   "delete_media with permanent: true deletes media you uploaded for good, skipping the trash, while no entry, trashed entry, revision or collection field default mentions it: use it only when the person asks to delete it for good (for example a photo uploaded by mistake).";
-const PEOPLE_NOTE =
+/** The people note; `self`: the caller may re-invite themselves (a manager or admin; a delegate manages only their invitees). */
+const peopleNote = (self: boolean) =>
   "invite_user returns invitation, a short note with a one-time invitation: it is not a key, and the person exchanges it once, within 7 days, for their own key (the note says how). " +
   "Send it only to that person (for example by email with your own tools), never anywhere public, and never exchange it yourself. " +
   "If they say it was already used and they did not use it, revoke that key (with your own key, in the CLI or the HTTP API) and invite them again. " +
-  "Re-inviting someone gives them a new invitation and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
+  "Re-inviting someone gives them a new invitation and never changes their role (update_user does); replace: true also revokes their other keys" +
+  (self ? " (on yourself, the key this session is connected with too, so this connection ends). " : ". ") +
   "remove_user revokes all of their keys and invitations; invite_user with the same name brings them back. " +
   "invite_user takes where to limit the new key to some IP ranges or host names.";
+const PEOPLE_NOTE = peopleNote(true);
 /** For an admin session on a child key (not cached: the instructions are built for each session). */
 const CHILD_ADMIN_NOTE =
   "This session holds a child key (an app's key), which reaches at most what a manager reaches: invite_user, update_user and remove_user act only on managers, editors and contributors and give only those roles, and list_activity reads as a manager reads. Admins (the owner included), readers and submitters are managed with your own key: the CLI, the HTTP API, or MCP with that key in a header.";
@@ -257,7 +260,7 @@ export function instructions(ctx: Ctx, rights: McpRights): string {
     if (rights.anyMedia) lines.push(PRUNE_NOTE);
     lines.push(PERMANENT_NOTE);
     if (rights.emptyTrash) lines.push(TRASH_NOTE);
-    if (rights.people) lines.push(PEOPLE_NOTE);
+    if (rights.people) lines.push(peopleNote(rights.people === "all"));
   }
   lines.push(KEYS_NOTE, MESSAGE_NOTE, ACTIVITY_NOTE);
   return lines.join("\n");

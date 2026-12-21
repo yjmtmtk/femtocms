@@ -787,8 +787,9 @@ function registerPeopleTools(server: McpServer, ctx: Ctx, rights: McpRights): vo
         "Where the new key may be used from: { ip: [\"203.0.113.0/24\"], host: [\"admin.example.com\"] } (each optional; every kind given must match). Leave out for anywhere, or, when your own key has a rule, for the same rule; it can never be wider than yours.",
       ),
       website: z.string().optional().describe("The public website whose pages show the CMS content (absolute http:// or https:// URL). Adds a Website line to the invitation."),
-      replace: z.boolean().optional().describe(
-        "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
+      replace: z.boolean().optional().describe(mine
+        ? "true also revokes the user's other keys (for a lost or leaked key). Default false."
+        : "true also revokes the user's other keys (for a lost or leaked key). On yourself, that includes the key this session is connected with, so this connection ends. Default false.",
       ),
     },
     annotations: DESTRUCTIVE,

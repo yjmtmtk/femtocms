@@ -919,7 +919,12 @@ describe("roles", () => {
       expect(client.getInstructions()).toContain(
         "- invite people into the collections you work in, at or below your own role there, and change or remove only the people you invited (invite_user, update_user, remove_user; list_users shows them)",
       );
+      // A delegate never invites themselves: the people note keeps only what applies to their invitees.
+      expect(client.getInstructions()).not.toContain("on yourself");
+      expect(JSON.stringify(tool("invite_user"))).not.toMatch(/on yourself/i);
+      expect(client.getInstructions()).toContain("replace: true also revokes their other keys. remove_user");
     }
+    expect((await connect(await userKey("manager", "mia"))).getInstructions()).toContain("replace: true also revokes their other keys (on yourself,");
     const client = await connect(deeKey);
     const missing = await call(client, "invite_user", { user: "newbie" });
     expect(errorOf(missing)).toMatchObject({

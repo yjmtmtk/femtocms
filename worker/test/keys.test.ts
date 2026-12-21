@@ -238,7 +238,7 @@ describe("createKey / listKeys / revokeKey", () => {
     for (const ctx of [userCtx("editor", "u_e", "e"), userCtx("contributor", "u_c", "c"), userCtx("reader", "u_r", "r"), pub()]) {
       const expected = ctx.role === "public"
         ? { code: "unauthorized" }
-        : { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this." };
+        : { code: "forbidden", message: "This operation requires the manager or admin role", hint: "Ask a manager or admin to do this, or to give you the invite permission." };
       await expect(createKey(ctx, "owner")).rejects.toMatchObject(expected);
       // Listing and revoking are also their own (0.33.0): without a key of their own these callers are not authenticated.
       await expect(listKeys(ctx)).rejects.toMatchObject({ code: "unauthorized" });

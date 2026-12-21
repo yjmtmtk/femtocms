@@ -206,7 +206,7 @@ describe("inviteUser", () => {
       [admin(), { user: "form", roles: { inquiries: "submitter" } }, isSubmitter("form")],
       [mgr(), { user: "newbie", label: "x".repeat(65) }, { code: "validation_failed" }],
       [mgr(), { user: 7 }, { code: "validation_failed" }],
-      [userCtx("editor", "u_ed", "ed"), { user: "newbie" }, { code: "forbidden", hint: "Ask a manager or admin to do this." }],
+      [userCtx("editor", "u_ed", "ed"), { user: "newbie" }, { code: "forbidden", hint: "Ask a manager or admin to do this, or to give you the invite permission." }],
     ] as const) {
       await expect(inviteUser(ctx, input), JSON.stringify(input)).rejects.toMatchObject(refusal);
       expect(await snapshot(), JSON.stringify(input)).toEqual(before);

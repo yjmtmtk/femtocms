@@ -1,5 +1,7 @@
 import { LABEL_MAX, logAsKey, logSelect } from "./activity";
-import { refuseOwnInvitation, requireKeyManager, requireManager, requireOwnKeyCaller, requireChildKeyMaker, requireUnrestrictedKey } from "./access";
+import {
+  isDelegate, refuseOwnInvitation, requireKeyManager, requireOwnKeyCaller, requireChildKeyMaker, requirePeopleCaller, requireUnrestrictedKey,
+} from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, assertKnownKeys, assertOptionalBoolean, authRequired, invalid } from "./errors";
 import { newId } from "./ids";
@@ -9,7 +11,10 @@ import {
 import { SUBMITTER_DEFAULT_LIMITS, formatLimit, parseLimits, windowOf, type KeyLimit } from "./limits";
 import { expiredAt, whereOf } from "./key-auth";
 import { OWNER_ID, canManagePeople, topRole, type RoleTable } from "./roles";
-import { assertInReach, changedMeanwhile, findUser, reachSql, staffSql, submitterSql, userNotFound, type UserInfo } from "./users";
+import {
+  assertInReach, assertReinvitable, changedMeanwhile, delegateChanged, findUser, notTheirs, reachSql, staffSql, submitterSql, userNotFound,
+  type UserInfo,
+} from "./users";
 import { allows, parseWhere, within, type WhereRule } from "./where";
 
 export interface KeyInfo {
@@ -209,7 +214,8 @@ interface KeyOptions { replace?: boolean; label?: unknown; expiresAt?: unknown; 
  * stored with it; a submitter's key without limits gets `SUBMITTER_DEFAULT_LIMITS`. The owner's keys cannot have limits, and
  * the owner keeps an active key with no expiry: an expiring owner key is refused when it would leave none.
  * Only the owner may create keys for the owner. A manager (and an admin on a child key) creates keys only for managers, editors and
- * contributors; a child key makes only invitations (requireKeyManager).
+ * contributors; a child key makes only invitations (requireKeyManager). A delegate makes only invitations, only for the users
+ * they invited, and never for one who is now wider than they are (assertReinvitable).
  * `where` (see whereForNewKey) is never wider than the caller's rule; replacing the caller's own keys with a rule that
  * does not allow this request is refused (it would revoke the key the request is made with).
  * With `invitation: true` it makes a pending row instead: the answer holds a one-time ticket (`fcmsi_…`, valid `INVITATION_DAYS`
@@ -228,9 +234,15 @@ export async function createKey(
 export async function createKey(
   ctx: Ctx, userRef: string, opts?: KeyOptions & { invitation?: unknown },
 ): Promise<{ key: string; info: KeyInfo } | { invitation: string; info: KeyInfo }> {
-  requireManager(ctx);
-  // A child key makes invitations only (a people action, as invite_user): never another key. Before the limits check, as on PATCH.
-  if (opts?.invitation !== true) requireKeyManager(ctx);
+  requirePeopleCaller(ctx);
+  // A child key and a delegate make invitations only (a people action, as invite_user): never another key. Before the limits
+  // check, as on PATCH.
+  if (opts?.invitation !== true) {
+    if (isDelegate(ctx)) {
+      throw new FemtoError("forbidden", "You can make only invitations", { hint: "femtocms keys create <user> --invite (MCP invite_user)." });
+    }
+    requireKeyManager(ctx);
+  }
   requireUnrestrictedKey(ctx);
   const invitation = checkedInvitation(opts?.invitation);
   const label = checkedKeyLabel(opts?.label);
@@ -248,6 +260,7 @@ export async function createKey(
       });
     }
     assertInvitable(user.name, user.roles);
+    assertReinvitable(ctx, user);
   }
   assertOwnerKeyAccess(ctx, user.id);
   if (opts?.replace && user.id === ctx.user?.id) assertNotShutOut(ctx, where);
@@ -312,7 +325,8 @@ export async function createKey(
   }
   const [inserted] = await ctx.db.batch(statements);
   if (inserted!.meta.changes === 0) {
-    // Removed meanwhile, or its table changed out of a manager's reach, or to or from submitter.
+    // A delegate changed, or it was removed meanwhile, or its table changed out of a manager's reach, or to or from submitter.
+    if (await delegateChanged(ctx)) throw changedMeanwhile(ctx.user!);
     const now = await findUser(ctx, user.id);
     if (now && now.removedAt === null) {
       assertInReach(ctx, now);
@@ -334,11 +348,13 @@ export async function createKey(
 /**
  * Newest first, revoked keys included; only the keys of `userRef` when given. Never exposes the hash. A manager sees
  * only the keys of managers, editors and contributors (OAuth children included); a child key lists none (requireKeyManager).
- * Anyone else lists their own keys (listOwnKeys); a `userRef` that is not the caller (an unknown one too, so names are not revealed) is refused.
+ * A delegate's root key lists their own keys and their invitees' keys (or one of those users'). Anyone else lists their own
+ * keys (listOwnKeys); a `userRef` that is not the caller (an unknown one too, so names are not revealed) is refused.
  */
 export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
   if (!canManagePeople(ctx.role)) {
     requireOwnKeyCaller(ctx);
+    if (isDelegate(ctx)) return listDelegateKeys(ctx, userRef);
     if (userRef !== undefined && (await findUser(ctx, userRef))?.id !== ctx.user.id) {
       throw new FemtoError("forbidden", "You can list only your own keys", {
         hint: "Leave the user out: keys list shows your own keys. A manager or admin lists other people's.",
@@ -355,6 +371,20 @@ export async function listKeys(ctx: Ctx, userRef?: string): Promise<KeyInfo[]> {
     if (!user) throw userNotFound(userRef);
     assertInReach(ctx, user);
     stmt = ctx.db.prepare(`${SELECT} ${where} AND k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(...reach.binds, user.id);
+  }
+  const { results } = await stmt.all<KeyRow>();
+  const now = ctx.now();
+  return results.map((r) => toInfo(r, now));
+}
+
+/** A delegate's list: their own keys and their invitees' (with `userRef`, that user's: themselves or an invitee; anyone else, an unknown name too, is refused). */
+async function listDelegateKeys(ctx: Ctx & { user: { id: string } }, userRef?: string): Promise<KeyInfo[]> {
+  let stmt = ctx.db.prepare(`${SELECT} WHERE (k.user_id = ? OR u.invited_by = ?) ORDER BY k.created_at DESC, k.rowid DESC`).bind(ctx.user.id, ctx.user.id);
+  if (userRef !== undefined) {
+    const user = await findUser(ctx, userRef);
+    if (!user) throw notTheirs({ name: userRef });
+    if (user.id !== ctx.user.id) assertInReach(ctx, user);
+    stmt = ctx.db.prepare(`${SELECT} WHERE k.user_id = ? ORDER BY k.created_at DESC, k.rowid DESC`).bind(user.id);
   }
   const { results } = await stmt.all<KeyRow>();
   const now = ctx.now();
@@ -454,14 +484,18 @@ export async function updateKeyWhere(ctx: Ctx, id: string, body: Record<string, 
  * conditional UPDATE (the key's own children do not count as another key, they die with it, and keys with an expiry do
  * not count: they run out), so concurrent revokes can't both win.
  * Revoking a key also revokes its active children, in the same batch. A manager revokes only keys of managers, editors
- * and contributors; the UPDATE carries that condition, so a concurrent promotion wins. A child key revokes none
- * (requireKeyManager). Anyone else revokes their own keys only (revokeOwnKey).
+ * and contributors; the UPDATE carries that condition, so a concurrent promotion wins. A delegate's root key revokes their own
+ * keys and their invitees' (the UPDATE repeats that, and that the delegate is unchanged). A child key revokes none
+ * (requireKeyManager, requireOwnKeyCaller). Anyone else revokes their own keys only (revokeOwnKey).
  */
 export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
-  if (!canManagePeople(ctx.role)) return revokeOwnKey(ctx, id);
-  requireKeyManager(ctx);
+  const delegate = isDelegate(ctx);
+  if (!canManagePeople(ctx.role) && !delegate) return revokeOwnKey(ctx, id);
+  if (delegate) requireOwnKeyCaller(ctx);
+  else requireKeyManager(ctx);
   const existing = await fetchKey(ctx, id);
   if (!existing) throw keyNotFound(id);
+  if (delegate && existing.user_id === ctx.user!.id) return revokeOwnKey(ctx, id);
   assertInReach(ctx, rowUser(existing));
   assertOwnerKeyAccess(ctx, existing.user_id);
   if (existing.revoked_at) return toInfo(existing, ctx.now());
@@ -469,7 +503,11 @@ export async function revokeKey(ctx: Ctx, id: string): Promise<KeyInfo> {
   return revokeRow(ctx, id, {
     sql: `AND user_id IN (SELECT id FROM users WHERE 1 = 1${reach.sql})`,
     binds: reach.binds,
-    refused: (after) => assertInReach(ctx, rowUser(after)), // promoted out of a manager's reach meanwhile
+    // The delegate changed, or the user was promoted out of a manager's reach (or made independent) meanwhile.
+    refused: async (after) => {
+      if (await delegateChanged(ctx)) throw changedMeanwhile(ctx.user!);
+      assertInReach(ctx, rowUser(after));
+    },
   });
 }
 
@@ -488,7 +526,7 @@ export async function revokeOwnKey(ctx: Ctx, id: string): Promise<KeyInfo> {
  * to repeat when it changed nothing and the key is still open, before the guard's conflict is reported).
  */
 async function revokeRow(
-  ctx: Ctx, id: string, scope: { sql: string; binds: unknown[]; refused: (after: KeyRow) => void },
+  ctx: Ctx, id: string, scope: { sql: string; binds: unknown[]; refused: (after: KeyRow) => void | Promise<void> },
 ): Promise<KeyInfo> {
   const now = ctx.now().toISOString();
   const [res] = await ctx.db.batch([
@@ -517,7 +555,7 @@ async function revokeRow(
   ]);
   const after = (await fetchKey(ctx, id))!;
   if (res!.meta.changes === 0 && !after.revoked_at) {
-    scope.refused(after);
+    await scope.refused(after);
     throw new FemtoError("conflict", "Cannot revoke the owner's last active key", {
       hint: `To rotate it, run keys create ${cliArg(after.user_name)} --replace.`,
     });

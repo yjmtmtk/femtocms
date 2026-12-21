@@ -1,6 +1,6 @@
 import { VERSION } from "../version";
 import { logAsKey } from "./activity";
-import { refuseOwnInvitation, requireManager, requireUnrestrictedKey } from "./access";
+import { isDelegate, refuseOwnInvitation, requirePeopleCaller, requireUnrestrictedKey } from "./access";
 import type { Ctx } from "./context";
 import { FemtoError, assertOptionalBoolean, invalid } from "./errors";
 import { handoverMessage, isWebsiteUrl } from "./handover";
@@ -8,8 +8,8 @@ import { assertKeyPlace, whereOf } from "./key-auth";
 import { KEY_PREFIX_LENGTH, checkedExpiry, cliArg, generateKey, hashKey } from "./key-format";
 import { assertInvitable, checkedKeyLabel, createKey, keyChanged, readKeyInfo, whereForNewKey, type KeyInfo } from "./keys";
 import { parseLimits } from "./limits";
-import { checkedRoles, mcpRefusal, rolesJson, topRole, type RoleTable } from "./roles";
-import { addUser, assertGrantable, assertInReach, checkedName, findUser, type UserInfo } from "./users";
+import { checkedRoles, describeRoles, mcpRefusal, rolesJson, topRole, type RoleTable } from "./roles";
+import { addUser, assertGrantable, assertInReach, assertReinvitable, checkedName, findUser, type UserInfo } from "./users";
 
 function checkedWebsite(website: unknown): string {
   if (typeof website === "string" && isWebsiteUrl(website)) return website;
@@ -24,8 +24,9 @@ function checkedWebsite(website: unknown): string {
  * creates the user (roles default to `{ "*": "editor" }`), a removed user's name restores them (with their stored table when
  * roles is left out: never widened by default), and an active user gets another invitation (their roles never change here).
  * Every check runs before anything is written, in this order: the requested table is one the caller may give, the user is in
- * the caller's reach, the table (given or restored) is one the caller may give, no reader or submitter (they cannot use MCP),
- * no table change for an active user, the website, the expiry, limits and where. Then addUser (new or removed user) and
+ * the caller's reach, a delegate gives roles for a new user, the table (given or restored) is one the caller may give, no
+ * reader or submitter (they cannot use MCP), no table change for an active user, a delegate's active invitee is not wider than
+ * the delegate, the website, the expiry, limits and where. Then addUser (new or removed user) and
  * createKey, which check again in their writes. `expiresAt`, `limits` and `where` go to the new key (where: never wider than
  * the caller's rule, which a new key copies when where is left out).
  * No local-site warning: the CMS line shows a local URL.
@@ -36,7 +37,7 @@ export async function inviteUser(
     user: unknown; roles?: unknown; label?: unknown; website?: unknown; replace?: unknown; expiresAt?: unknown; limits?: unknown; where?: unknown;
   },
 ): Promise<{ user: UserInfo; keyId: string; invitation: string }> {
-  requireManager(ctx);
+  requirePeopleCaller(ctx);
   requireUnrestrictedKey(ctx); // before addUser writes anything
   const ref = typeof input?.user === "string" ? input.user.trim() : "";
   if (ref === "") {
@@ -56,6 +57,10 @@ export async function inviteUser(
   if (existing) refuseOwnInvitation(ctx, existing.id);
   const active = existing && existing.removedAt === null ? existing : null;
   const name = existing ? existing.name : checkedName(ref);
+  // No default is safe for a delegate: the refusal names their own table.
+  if (requested === undefined && !existing && isDelegate(ctx)) {
+    throw invalid([{ path: "roles", message: `roles is required: give the new user's roles, within yours (${describeRoles(ctx.user!.roles)})` }]);
+  }
   const roles: RoleTable = requested ?? existing?.roles ?? { "*": "editor" };
   // A removed user restored with their stored table: checked like a given one.
   if (requested === undefined && existing && !active) assertGrantable(ctx, roles);
@@ -65,6 +70,7 @@ export async function inviteUser(
       hint: `Re-inviting never changes roles: change them with update_user (CLI: femtocms users update ${cliArg(active.name)} --roles <table>).`,
     });
   }
+  if (active) assertReinvitable(ctx, active);
   const website = input.website === undefined ? undefined : checkedWebsite(input.website);
 
   const user = active ?? (await addUser(ctx, { name, roles })).user;

@@ -1,6 +1,8 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Ctx } from "../src/core/context";
+import { inviteUser } from "../src/core/invitations";
+import { createKey } from "../src/core/keys";
 import { exportData, importData } from "../src/core/transfer";
 import { addUser, removeUser, updateUser } from "../src/core/users";
 import { holdWrite } from "./fixtures/held-db";
@@ -264,4 +266,104 @@ describe("a delegate's people", () => {
     expect(await answer(await request("POST", "/api/users", { body: "{not json" }))).toMatchObject({ status: 401 });
   });
 
+});
+
+describe("a delegate's invitations and keys", () => {
+  const keyRow = (id: string) =>
+    env.DB.prepare("SELECT user_id, expires_at, limits, where_rule, ticket_hash IS NOT NULL AS ticketed, revoked_at FROM keys WHERE id = ?").bind(id).first();
+  const keyIdOf = async (name: string) =>
+    (await env.DB.prepare("SELECT k.id FROM keys k JOIN users u ON u.id = k.user_id WHERE u.name = ? ORDER BY k.rowid DESC LIMIT 1").bind(name)
+      .first<{ id: string }>())!.id;
+
+  it("a delegate invites within the bound with expiry, limits, where and replace", async () => {
+    const first = await inviteUser(dee(), {
+      user: "hana", roles: { news: "editor" }, expiresAt: "2999-01-01", limits: ["5/minute"], where: { host: ["cms.test"] },
+    });
+    expect(first.user).toMatchObject({ name: "hana", roles: { news: "editor" }, invitedBy: "u_dee" });
+    expect(first.invitation).toContain("as hana (editor in news)");
+    expect(await keyRow(first.keyId)).toEqual({
+      user_id: first.user.id, expires_at: "2999-01-02T00:00:00.000Z", limits: '[{"count":5,"per":"minute"}]', where_rule: '{"host":["cms.test"]}',
+      ticketed: 1, revoked_at: null,
+    });
+    const second = await inviteUser(dee(), { user: "hana", replace: true });
+    expect(second.user.id).toBe(first.user.id);
+    expect((await keyRow(first.keyId))!.revoked_at).not.toBeNull();
+    expect(await keyRow(second.keyId)).toMatchObject({ ticketed: 1, revoked_at: null });
+    // A wider table, or a user they did not invite, is refused before anything is written.
+    await expect(inviteUser(dee(), { user: "wide", roles: { column: "editor" } })).rejects.toMatchObject({ message: "A user you invite gets no more than you have" });
+    await expect(inviteUser(dee(), { user: "ed" })).rejects.toMatchObject(notYours("ed"));
+    expect(await userRow("wide")).toBeNull();
+  });
+
+  it("a delegate makes only invitations", async () => {
+    await invite("hana", { news: "editor" });
+    for (const body of [{}, { replace: true }, { invitation: false }, { label: "x" }]) {
+      expect(await answer(await api("POST", "/api/users/hana/keys", deeKey, body)), JSON.stringify(body)).toEqual({
+        status: 403, body: { error: { code: "forbidden", message: "You can make only invitations", hint: "femtocms keys create <user> --invite (MCP invite_user)." } },
+      });
+    }
+    await expect(createKey(dee(), "hana")).rejects.toMatchObject({ message: "You can make only invitations" });
+    const got = await answer(await api("POST", "/api/users/hana/keys", deeKey, { invitation: true }));
+    expect(got).toMatchObject({ status: 201, body: { invitation: expect.stringMatching(/^fcmsi_/), info: { user: { name: "hana" } } } });
+    expect((await api("POST", "/api/users/ed/keys", deeKey, { invitation: true })).status).toBe(403);
+  });
+
+  it("a delegate must give roles for a new user", async () => {
+    await expect(inviteUser(dee(), { user: "newbie" })).rejects.toMatchObject({
+      code: "validation_failed",
+      issues: [{ path: "roles", message: "roles is required: give the new user's roles, within yours (editor in news; contributor in column)" }],
+    });
+    expect(await userRow("newbie")).toBeNull();
+    // A removed invitee comes back with their stored table; an active one keeps theirs.
+    await invite("hana", { news: "contributor" });
+    await api("DELETE", "/api/users/hana", deeKey);
+    expect((await inviteUser(dee(), { user: "hana" })).user).toMatchObject({ roles: { news: "contributor" }, removedAt: null });
+    expect((await inviteUser(dee(), { user: "hana" })).user).toMatchObject({ roles: { news: "contributor" } });
+  });
+
+  it("a delegate's child key may invite but cannot list or revoke keys", async () => {
+    await invite("hana", { news: "editor" });
+    const child = await appKey(deeKey);
+    const got = await answer(await api("POST", "/api/users/hana/keys", child, { invitation: true }));
+    expect(got.status).toBe(201);
+    const noKeys = { code: "forbidden", message: "A child key cannot manage keys" };
+    expect((await answer(await api("DELETE", `/api/keys/${got.body.info.id}`, child))).body.error).toMatchObject(noKeys);
+    expect((await answer(await api("GET", "/api/keys", child))).body.error).toMatchObject(noKeys);
+    expect((await answer(await api("GET", "/api/keys?user=hana", child))).body.error).toMatchObject(noKeys);
+    expect((await answer(await api("POST", "/api/users/hana/keys", child, {}))).body.error).toMatchObject({ message: "You can make only invitations" });
+    expect((await keyRow(got.body.info.id))!.revoked_at).toBeNull();
+  });
+
+  it("a delegate's root key lists and revokes an invitee's key, and lists own and invitee keys together", async () => {
+    const hana = await inviteUser(dee(), { user: "hana", roles: { news: "editor" } });
+    await invite("other", { news: "editor" }, miaKey);
+    const deeKeyId = await keyIdOf("dee");
+    const listed = await answer(await api("GET", "/api/keys", deeKey));
+    expect(listed.status).toBe(200);
+    expect(listed.body.items.map((k: Out) => k.id).sort()).toEqual([deeKeyId, hana.keyId].sort());
+    expect((await answer(await api("GET", "/api/keys?user=hana", deeKey))).body.items.map((k: Out) => k.id)).toEqual([hana.keyId]);
+    expect((await answer(await api("GET", "/api/keys?user=dee", deeKey))).body.items.map((k: Out) => k.id)).toEqual([deeKeyId]);
+    for (const name of ["ed", "other", "ghost"]) {
+      expect(await answer(await api("GET", `/api/keys?user=${name}`, deeKey))).toEqual({ status: 403, body: { error: notYours(name) } });
+    }
+    const revoked = await answer(await api("DELETE", `/api/keys/${hana.keyId}`, deeKey));
+    expect(revoked).toMatchObject({ status: 200, body: { id: hana.keyId, revokedAt: expect.any(String) } });
+    expect(await answer(await api("DELETE", `/api/keys/${await keyIdOf("ed")}`, deeKey))).toEqual({ status: 403, body: { error: notYours("ed") } });
+    expect((await keyRow(await keyIdOf("ed")))!.revoked_at).toBeNull();
+    expect((await api("DELETE", "/api/keys/k_nothing", deeKey)).status).toBe(404);
+  });
+
+  it("after a delegate is narrowed, they may still remove the invitee and revoke their keys, but not invite them again", async () => {
+    const hana = await inviteUser(dee(), { user: "hana", roles: { news: "editor" } });
+    expect((await api("PATCH", "/api/users/dee", miaKey, { roles: { news: "contributor" } })).status).toBe(200);
+    const again = {
+      code: "forbidden", message: '"hana" now has more than you have, so you cannot invite them again',
+      hint: "Narrow their roles first (users update), or ask a manager or admin.",
+    };
+    expect(await answer(await api("POST", "/api/users/hana/keys", deeKey, { invitation: true }))).toEqual({ status: 403, body: { error: again } });
+    const narrowed = userCtx({ news: "contributor" }, "u_dee", "dee", null, { canInvite: true });
+    await expect(inviteUser(narrowed, { user: "hana" })).rejects.toMatchObject(again);
+    expect((await answer(await api("DELETE", `/api/keys/${hana.keyId}`, deeKey))).body.revokedAt).toEqual(expect.any(String));
+    expect((await answer(await api("DELETE", "/api/users/hana", deeKey))).body.user.removedAt).toEqual(expect.any(String));
+  });
 });

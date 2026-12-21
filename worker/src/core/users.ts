@@ -99,7 +99,7 @@ export function reachSql(ctx: Ctx, alias = "users"): { sql: string; binds: unkno
 }
 
 /** A delegate acting on a user they did not invite (or one an admin made independent since). */
-const notTheirs = (target: { name: string }) =>
+export const notTheirs = (target: { name: string }) =>
   new FemtoError("forbidden", "You manage only the users you invited", { hint: `Ask a manager or admin to change "${target.name}".` });
 
 /**
@@ -169,6 +169,17 @@ export function assertGrantable(ctx: Ctx, table: RoleTable): void {
   const role = top === "admin" || top === "submitter" ? top : "reader";
   throw new FemtoError("forbidden", `A manager cannot give the ${role} role`, {
     hint: "A manager gives the manager role, or tables with at least one contributor or editor entry and otherwise reader or visitor entries. Ask the site's administrator for anything else.",
+  });
+}
+
+/**
+ * A delegate never invites again a user who is now wider than they are (the delegate was narrowed after inviting them): the
+ * invitation would hand out more than the delegate has. No-op for anyone else.
+ */
+export function assertReinvitable(ctx: Ctx, user: { name: string; roles: RoleTable }): void {
+  if (!isDelegate(ctx) || widerKeys(user.roles, ctx.user!.roles).length === 0) return;
+  throw new FemtoError("forbidden", `"${user.name}" now has more than you have, so you cannot invite them again`, {
+    hint: "Narrow their roles first (users update), or ask a manager or admin.",
   });
 }
 

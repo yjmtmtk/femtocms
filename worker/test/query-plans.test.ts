@@ -305,13 +305,16 @@ describe("activity log plans", () => {
     expect(await activityPlan(contributor(), { target: "e_1" })).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
   });
 
-  it("a scoped editor reads one bounded branch per collection on activity_collection and one on activity_public_media", async () => {
+  it("a scoped editor reads one bounded branch per collection on activity_collection, one on activity_public_media and its own rows on activity_target", async () => {
     for (const ctx of [scoped("news"), scoped("news", "events", "a", "b", "c", "d", "e")]) {
       const p = await activityPlan(ctx);
       const n = Object.keys(ctx.user!.roles).length;
       expect(p.match(/SEARCH a USING INDEX activity_collection \(collection=\?\)/g), p).toHaveLength(n);
       expect(p.match(/SCAN a USING INDEX activity_public_media/g), p).toHaveLength(1);
-      expect(p, p).not.toMatch(/activity_target|activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)/);
+      // The own rows: its keys' rows and its user's rows, two searches of activity_target.
+      expect(p, p).toMatch(/MULTI-INDEX OR/);
+      expect(p.match(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/g), p).toHaveLength(2);
+      expect(p, p).not.toMatch(/activity_at\b|SCAN a\b(?! USING INDEX activity_public_media)/);
       expect(p, p).toMatch(/SEARCH a USING INTEGER PRIMARY KEY \(rowid=\?\)/); // the page's rows, by id
     }
     // since narrows every branch; a collection filter drops the public files' branch; a target filter is one search of activity_target.
@@ -320,10 +323,21 @@ describe("activity log plans", () => {
     expect(since).toMatch(/SEARCH a USING INDEX activity_public_media \(at>\?\)/);
     const collection = await activityPlan(scoped("news", "events"), { collection: "news" });
     expect(collection).not.toMatch(/activity_public_media/);
-    expect(collection.match(/SEARCH a USING INDEX activity_collection/g)).toHaveLength(2);
+    // Its two collections, and the own rows' branch, which the filter also narrows by that index (own rows have no collection).
+    expect(collection.match(/SEARCH a USING INDEX activity_collection/g)).toHaveLength(3);
     const target = await activityPlan(scoped("news"), { target: "e_1" });
     expect(target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
     expect(target).not.toMatch(/activity_collection|activity_at\b/);
+  });
+
+  it("a reader reads its own rows on activity_target, never walking the log", async () => {
+    const reader = userCtx("reader", "u_r", "r");
+    const p = await activityPlan(reader);
+    expect(p.match(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/g), p).toHaveLength(2);
+    expect(p, p).not.toMatch(/activity_at\b|activity_collection|activity_public_media|SCAN a\b/);
+    const target = await activityPlan(reader, { target: "k_1" });
+    expect(target, target).toMatch(/SEARCH a USING INDEX activity_target \(target_type=\? AND target_id=\?\)/);
+    expect(target, target).not.toMatch(/SCAN a\b/);
   });
 
   it("a manager's collection filter searches activity_collection without sorting", async () => {

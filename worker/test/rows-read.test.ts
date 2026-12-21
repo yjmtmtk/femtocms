@@ -257,6 +257,11 @@ describe("rows read by the activity log (50,000 rows)", () => {
 
   it("a 50-row page reads under 2,000 rows in each of the four measured cases", { timeout: 60_000 }, async () => {
     await seedLog();
+    // A contributor reads a row only when its target is readable (0.37.0): every entry exists, published, and no file does.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_big', 'big', 'list', '[]', '2025-01-01', '2025-01-01')"),
+      env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) SELECT target_id, 'c_big', 'published', '{}', at, at FROM activity WHERE target_type = 'entry'"),
+    ]);
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM activity").first<{ n: number }>())!.n).toBe(50_000);
     const cases: [string, Ctx, ActivityParams][] = [
       ["unscoped contributor", userCtx("contributor", "u_co", "co"), {}],

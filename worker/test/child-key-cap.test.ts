@@ -161,11 +161,17 @@ describe("the same key over MCP", () => {
     const childView = await byHttp(child);
     expect(await byMcp(child)).toEqual(childView);
     expect(await byMcp(K)).toEqual(await byHttp(K));
-    // The child sees no admin's key rows and no admin's key or connection; the root key does.
+    // The child sees no other admin's key rows, and an admin's key or connection only on the rows about the owner's own keys
+    // (everyone reads the rows about their own keys); the root key sees everything.
+    const ownerKeys = (await env.DB.prepare("SELECT id FROM keys WHERE user_id = 'u_owner'").all<{ id: string }>()).results.map((r) => r.id);
+    const aboutOwnerKeys = (i: Out) => i.targetType === "key" && ownerKeys.includes(i.targetId);
     expect(childView.items.some((i: Out) => i.action === "key.create" && i.detail?.user === "boss")).toBe(false);
-    expect(childView.items.filter((i: Out) => i.user === "owner").every((i: Out) => i.keyId === null && i.connection === null)).toBe(true);
+    expect(childView.items.some(aboutOwnerKeys)).toBe(true);
+    expect(childView.items.filter((i: Out) => i.user === "owner" && !aboutOwnerKeys(i)).every((i: Out) => i.keyId === null && i.connection === null)).toBe(true);
+    // Besides those rows, a manager's view.
     const mia = await userKey("manager", "mia");
-    expect(await byHttp(child)).toEqual({ ...(await byHttp(mia)) });
+    const now = await byHttp(child);
+    expect({ ...now, items: now.items.filter((i: Out) => !aboutOwnerKeys(i)) }).toEqual(await byHttp(mia));
   });
 
   it("the admin instructions name the cap only for a child key, and every admin hears that other people's keys and the webhook have no tools", async () => {

@@ -259,12 +259,9 @@ describe("reading the log", () => {
     expect(await read({ limit: 0, offset: -3 })).toMatchObject({ limit: 1, offset: 0 });
   });
 
-  it("visitors get 401; submitters and readers 403; every staff role reads it", async () => {
+  it("visitors get 401; submitters 403; readers (their own rows) and every staff role read it", async () => {
     await expect(read({}, createCtx(env, ORIGIN, "public"))).rejects.toMatchObject({ code: "unauthorized", message: "Authentication required" });
-    await expect(read({}, userCtx("reader", "u_x", "x"))).rejects.toMatchObject({
-      code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
-      hint: "A reader can only read published entries. Ask an admin to do this, or to change your role.",
-    });
+    await expect(read({}, userCtx("reader", "u_x", "x"))).resolves.toMatchObject({ items: [] });
     await expect(read({}, userCtx("submitter", "u_x", "x", ["news"]))).rejects.toMatchObject({
       code: "forbidden", message: "This operation requires the contributor, editor, manager or admin role",
       hint: "A submitter key can only create drafts in its collections (POST /api/<collection>).",
@@ -308,20 +305,21 @@ describe("reading the log", () => {
 
     it("unscoped: entry, collection and media rows, no people, key or site rows, no '' rows, no keyId or connection", async () => {
       await seed();
-      for (const ctx of [ed(), userCtx("contributor", "u_co", "co")]) {
-        expect(await shown(ctx)).toEqual([
-          "trash.empty e_news news", "entry.trash e_news news", "media.trash m_secret secret", "media.copy m_news news", "media.update m_pub null",
-          "collection.update c_pages pages", "entry.create e_secret secret", "entry.create e_news news",
-        ]);
-        const [first] = (await read({}, ctx)).items;
-        expect(first).toMatchObject({ user: "owner", userId: "u_owner", keyId: null, connection: null, message: "why" });
-        expect((await read({ limit: 3 }, ctx))).toMatchObject({ hasMore: true, nextOffset: 3 });
-      }
+      expect(await shown(ed())).toEqual([
+        "trash.empty e_news news", "entry.trash e_news news", "media.trash m_secret secret", "media.copy m_news news", "media.update m_pub null",
+        "collection.update c_pages pages", "entry.create e_secret secret", "entry.create e_news news",
+      ]);
+      const [first] = (await read({}, ed())).items;
+      expect(first).toMatchObject({ user: "owner", userId: "u_owner", keyId: null, connection: null, message: "why" });
+      expect((await read({ limit: 3 }, ed()))).toMatchObject({ hasMore: true, nextOffset: 3 });
+      // A contributor reads a row only when its target is readable (activity-own.test.ts): none of these entries and files exist.
+      expect(await shown(userCtx("contributor", "u_co", "co"))).toEqual(["media.update m_pub null", "collection.update c_pages pages"]);
     });
 
     it("scoped: its collections' rows and public files, never another collection's private files", async () => {
       await seed();
-      for (const ctx of [userCtx("editor", "u_ed", "ed", ["news"]), userCtx("contributor", "u_co", "co", ["news", "nothing"])]) {
+      expect(await shown(userCtx("contributor", "u_co", "co", ["news", "nothing"]))).toEqual(["media.update m_pub null"]); // targets readable only
+      for (const ctx of [userCtx("editor", "u_ed", "ed", ["news"]), userCtx("editor", "u_ed", "ed", ["news", "nothing"])]) {
         expect(await shown(ctx)).toEqual([
           "trash.empty e_news news", "entry.trash e_news news", "media.copy m_news news", "media.update m_pub null", "entry.create e_news news",
         ]);
@@ -379,8 +377,11 @@ describe("reading the log", () => {
       ["entry.publish", "e_1", "owner", null, null],
     ];
     expect(await shown(mia())).toEqual(limited);
-    // An admin on a child key (an app key or an own child key) reads as a manager, on every channel; on its root key, everything.
-    expect(await shown({ ...owner(), key: childKey("k_app", "k_own") })).toEqual(limited);
+    // An admin on a child key (an app key or an own child key) reads as a manager, on every channel, and the rows about its own
+    // keys (k_own is not one of them, so the row names no key); on its root key, everything.
+    expect(await shown({ ...owner(), key: childKey("k_app", "k_own") })).toEqual([
+      limited[0], ["key.create", ownerKey.id, "owner", null, null], ...limited.slice(1),
+    ]);
     expect(await shown({ ...owner(), key: testKey("k_own", "cli") })).toEqual(await shown(owner()));
     expect(await shown(owner())).toEqual([
       ["key.create", edKey.id, "owner", "k_own", "cli"],

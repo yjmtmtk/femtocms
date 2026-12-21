@@ -495,7 +495,7 @@ api.post("/import", async (c) => {
 // Not documented: `femtocms destroy` uses it to empty the site before deleting it.
 api.post("/reset", async (c) => c.json(await resetSite(await ctxOf(c))));
 
-// --- activity log (staff; rows by role) ----------------------------------------------------------
+// --- activity log (every key but a submitter's; rows by role) ----------------------------------------------------------
 
 api.get("/activity", async (c) => {
   const ctx = await ctxOf(c);

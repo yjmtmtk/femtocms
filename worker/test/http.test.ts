@@ -1497,11 +1497,14 @@ describe("the activity log over HTTP", () => {
     });
 
     expect((await api("GET", "/api/activity", { key: await userKey("manager", "mia") })).status).toBe(200);
-    const byEditor = await api("GET", "/api/activity", { key: await userKey("editor", "ed") });
+    const byEditor = await api("GET", "/api/activity?collection=news", { key: await userKey("editor", "ed") });
     expect(byEditor.status).toBe(200);
     expect((await json(byEditor)).items[0]).toMatchObject({ action: "collection.create", label: "news", user: "owner", keyId: null, connection: null });
     expect((await api("GET", "/api/activity", { key: await userKey("contributor", "co", "u_co", { collections: ["other"] }) })).status).toBe(200);
-    expect((await api("GET", "/api/activity", { key: await userKey("reader", "rita") })).status).toBe(403);
+    // A reader reads the rows about itself: here its key's creation.
+    const byReader = await api("GET", "/api/activity", { key: await userKey("reader", "rita") });
+    expect(byReader.status).toBe(200);
+    expect((await json(byReader)).items.map((i: { action: string; detail: unknown }) => [i.action, i.detail])).toEqual([["key.create", { user: "rita" }]]);
     expect((await api("GET", "/api/activity", { key: await userKey("submitter", "sub", "u_sub", { collections: ["news"] }) })).status).toBe(403);
     expect((await api("GET", "/api/activity")).status).toBe(401);
   });

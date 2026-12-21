@@ -149,7 +149,7 @@ export async function revisionRow(ctx: Ctx, entry: EntryRow, revisionId: string)
     .bind(revisionId, entry.id).first<RevisionRow>();
   if (!rev) {
     throw new FemtoError("not_found", `Revision "${revisionId}" not found for entry "${entry.id}"`, {
-      hint: "Call list_revisions to see the entry's revisions.",
+      hint: "See the entry's revisions with entries revisions <collection> <id>, or list_revisions over MCP.",
     });
   }
   return rev;

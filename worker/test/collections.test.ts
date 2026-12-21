@@ -279,7 +279,7 @@ describe("list, update and trash", () => {
     await trashCollection(admin(), "gone");
     await expect(createCollection(admin(), { name: "gone", fields: [{ name: "title", type: "text" }] })).rejects.toMatchObject({
       code: "conflict",
-      hint: "It is in the trash. Call restore_from_trash to bring it back, or use a different name. Emptying the trash also frees the name, but it deletes everything in the trash (a manager or admin).",
+      hint: "It is in the trash. Bring it back with trash restore <id> (restore_from_trash over MCP), or use a different name. Emptying the trash also frees the name, but it deletes everything in the trash (a manager or admin).",
     });
   });
 
@@ -295,7 +295,7 @@ describe("list, update and trash", () => {
     await expect(getCollection(admin(), "news")).rejects.toMatchObject({ code: "not_found" });
     expect(await listCollections(admin())).toEqual([]);
     await expect(createCollection(admin(), news)).rejects.toMatchObject({
-      code: "conflict", hint: expect.stringContaining("restore_from_trash") });
+      code: "conflict", hint: expect.stringContaining("trash restore <id>") });
   });
   it("updateCollection can update fields and label; name cannot be changed", async () => {
     await createCollection(admin(), news);
@@ -633,7 +633,7 @@ describe("renaming a field (renamedFrom)", () => {
     })).rejects.toMatchObject({
       code: "validation_failed",
       issues: [expect.objectContaining({ path: "fields[0].fields[0].renamedFrom" })],
-      hint: expect.stringContaining("rewrite the entries"),
+      hint: expect.stringMatching(/rewrite the entries.*\(entries update, or update_entry over MCP\)/),
     });
   });
 

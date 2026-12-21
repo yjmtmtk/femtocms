@@ -82,7 +82,7 @@ export function zodIssues(error: z.ZodError): Issue[] {
 
 const NESTED_RENAME_MESSAGE = "renamedFrom applies only to top-level fields, not to fields inside a list";
 const NESTED_RENAME_HINT =
-  "To rename a field inside a list, rewrite the entries: change the list field's definition, then send each entry's list with the new key (update_entry).";
+  "To rename a field inside a list, rewrite the entries: change the list field's definition, then send each entry's list with the new key (entries update, or update_entry over MCP).";
 
 /** The fields without `renamedFrom` (an update instruction, never part of a stored definition). */
 export function withoutRenamedFrom(fields: FieldDef[]): FieldDef[] {

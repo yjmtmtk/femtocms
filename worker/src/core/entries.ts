@@ -317,7 +317,7 @@ async function checkBatch(
 }
 
 /** The hint of a slug taken by an entry in the trash (a single write here, each item of a batch in batch.ts). */
-export const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (restore_from_trash) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
+export const SLUG_IN_TRASH_HINT = "That slug is held by an entry in the trash. Use a different slug, or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change its slug. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.";
 
 /** Maps a UNIQUE violation to `conflict`. For slugs it looks up the holder so the hint can say whether it is in the trash. */
 async function conflictFrom(ctx: Ctx, e: unknown, c: Collection, slug: string | null, selfId: string): Promise<unknown> {
@@ -524,7 +524,7 @@ export async function restoreRevision(
   const row = t.row ?? (await entryRowWithTrash(ctx, c, idOrSlug));
   if (row.deleted_at !== null) {
     throw new FemtoError("not_found", `Entry "${idOrSlug}" is in the trash, so its revisions cannot be restored`, {
-      hint: "Restore the entry from the trash first (restore_from_trash), then restore the revision.",
+      hint: "Restore the entry from the trash first (trash restore <id>, or restore_from_trash over MCP), then restore the revision.",
     });
   }
   assertCanEdit(ctx, owned(row), c.name);
@@ -545,7 +545,7 @@ export async function restoreRevision(
   if (v.issues.length || line.length || missing.length) {
     const hints = [
       missing.some((i) => i.message.startsWith("media not found") || i.message.startsWith("referenced entry"))
-        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (restore_from_trash), or pick another revision." : "",
+        ? "The revision uses media or entries that are missing or in the trash. Restore them from the trash first (trash restore <id>, or restore_from_trash over MCP), or pick another revision." : "",
       missing.some((i) => i.message === NOT_IMAGE) ? NOT_IMAGE_HINT : "",
     ].filter(Boolean);
     throw new FemtoError("validation_failed", "Invalid input", {

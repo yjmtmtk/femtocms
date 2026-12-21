@@ -93,7 +93,7 @@ const publishDateIssues = (publishedAt: string | null, unpublishAt: string | nul
 };
 
 export const NOT_IMAGE = "media is not an image";
-export const NOT_IMAGE_HINT = `An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (update_collection).`;
+export const NOT_IMAGE_HINT = `An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (collections update, or update_collection over MCP).`;
 const WINDOW_HINT = "Set unpublishAt later than publishedAt and than now, or clear it with null.";
 export const invalidWindow = (issues: Issue[]): FemtoError =>
   issues.some((i) => i.path === "unpublishAt") && issues.every((i) => i.path === "unpublishAt")

@@ -104,7 +104,7 @@ describe("hints", () => {
     for (const run of [() => assertCanCreate(contributor(), "published", "news"), () => assertCanPublish(contributor(), "news")]) {
       expect(thrown(run)).toMatchObject({
         code: "forbidden", message: "Publishing or unpublishing requires the editor, manager or admin role",
-        hint: "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it.",
+        hint: "A contributor cannot publish. Request a review with entries request-review <collection> <id> (request_review over MCP) and ask an editor, manager or admin to publish it.",
       });
     }
   });

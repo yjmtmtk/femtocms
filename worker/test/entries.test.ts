@@ -344,7 +344,7 @@ describe("number of queries for reference existence checks (D1 query limit)", ()
 });
 
 describe("contributors and editors", () => {
-  const PUBLISH_HINT = "A contributor cannot publish. Call request_review and ask an editor, manager or admin to publish it.";
+  const PUBLISH_HINT = "A contributor cannot publish. Request a review with entries request-review <collection> <id> (request_review over MCP) and ask an editor, manager or admin to publish it.";
   const PUBLISHED_HINT = "A contributor cannot change what is published. Ask an editor, manager or admin to change it.";
   const hanako = () => userCtx("contributor", "u_hanako", "hanako");
   const taro = () => userCtx("editor", "u_taro", "taro");
@@ -821,7 +821,7 @@ describe("unique values", () => {
     const err = await createEntry(admin(), "items", { data: { sku: "T" } }).catch((e: unknown) => e);
     expect(err).toMatchObject(dup("data.sku", "T"));
     expect((err as { hint: string }).hint).toContain(
-      "Use another value, or restore that entry (restore_from_trash) and change it. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.",
+      "Use another value, or restore that entry (trash restore <id>, or restore_from_trash over MCP) and change it. Emptying the trash also frees it, but only a manager or admin can, and it deletes everything in the trash.",
     );
   });
 
@@ -904,7 +904,7 @@ describe("image fields take images only; file fields take any file", () => {
     await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "image" }], allowRemove: ["title"] });
     const err = await publishEntry(admin(), "docs", e.id).catch((x) => x);
     expect(err).toMatchObject({ code: "validation_failed", issues: [expect.objectContaining({ path: "data.any", message: "media is not an image" })] });
-    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (update_collection).');
+    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (collections update, or update_collection over MCP).');
     // Changing the field to file (always valid) lets the entry publish again.
     await updateCollection(admin(), "docs", { fields: [{ name: "any", type: "file" }] });
     expect((await publishEntry(admin(), "docs", e.id)).status).toBe("published");
@@ -917,7 +917,7 @@ describe("image fields take images only; file fields take any file", () => {
     const { restoreRevision } = await import("../src/core/entries");
     const revs = await listRevisions(admin(), "docs", e.id);
     const err = await restoreRevision(admin(), "docs", e.id, revs[0]!.id).catch((x) => x);
-    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (update_collection).');
+    expect(err.hint).toBe('An image field takes images only: pick an image. Only if the field is meant to hold other files too, make it a "file" field (collections update, or update_collection over MCP).');
   });
 });
 

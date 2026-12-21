@@ -21,20 +21,20 @@ describe("shared error helpers", () => {
     expect(e.issues).toEqual([]);
   });
 
-  it("entryNotFound() is a 404 with the list_entries hint", () => {
+  it("entryNotFound() is a 404 with the entries list hint", () => {
     const e = entryNotFound("news", "hello");
     expect(e.code).toBe("not_found");
     expect(e.status).toBe(404);
     expect(e.message).toBe('Entry "hello" not found in collection "news"');
-    expect(e.hint).toBe("Call list_entries to see the existing entries.");
+    expect(e.hint).toBe("See the existing entries with entries list <collection>, or list_entries over MCP.");
   });
 
-  it("collectionNotFound() is a 404 with the list_collections hint", () => {
+  it("collectionNotFound() is a 404 with the collections list hint", () => {
     const e = collectionNotFound("news");
     expect(e.code).toBe("not_found");
     expect(e.status).toBe(404);
     expect(e.message).toBe('Collection "news" not found');
-    expect(e.hint).toBe("Call list_collections to see the existing collections.");
+    expect(e.hint).toBe("See the existing collections with collections list, or list_collections over MCP.");
   });
 });
 

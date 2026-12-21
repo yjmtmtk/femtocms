@@ -49,7 +49,7 @@ const ENTRY_LOGGED = (action: "entry.trash" | "entry.restore") =>
 const MEDIA_LABEL = mediaLabelSql("media");
 
 const notInTrash = (id: string) =>
-  new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "Call list_trash to see what is in the trash." });
+  new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "See what is in the trash with trash list, or list_trash over MCP." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
   assertStaffIn(ctx, collection);

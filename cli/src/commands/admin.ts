@@ -2,6 +2,7 @@
 import type { Command } from "commander";
 import { FemtoClient, isSameWorker, messageWithIssues } from "../client";
 import { TICKET_RE } from "../../../worker/src/core/key-format";
+import { describeRoles, type RoleTable } from "../../../worker/src/core/roles";
 import { PROFILE_NAME_RE, loadConfig, saveConfig, savedProfile, type Profile } from "../config";
 import { parseHeaderFlag } from "../headers";
 import { print } from "../output";
@@ -66,7 +67,8 @@ export function registerAdmin(program: Command): void {
         }
         const client = new FemtoClient({ url, key, headers });
         // A key login checks the key before it is saved; an exchanged key is saved first, so nothing is lost if the check fails.
-        const check = async () => (await client.request<{ user: { name: string; role: string } }>("GET", "/api/me")).user;
+        // roles: the role table (a Worker before 0.36.0 answers only role, so login works there before upgrade).
+        const check = async () => (await client.request<{ user: { name: string; role: string; roles?: RoleTable } }>("GET", "/api/me")).user;
         let user = redeem ? undefined : await check();
 
         const config = loadConfig();
@@ -96,12 +98,12 @@ export function registerAdmin(program: Command): void {
 
         const keyPrefix = key.slice(0, KEY_SHOWN);
         print(
-          { profile: name, url, keyPrefix, user: { name: user.name, role: user.role }, headers: Object.keys(headers ?? {}), ...(redeem ? { redeemed: true } : {}) },
+          { profile: name, url, keyPrefix, user: { name: user.name, role: user.role, roles: user.roles }, headers: Object.keys(headers ?? {}), ...(redeem ? { redeemed: true } : {}) },
           {
             json: isJson(cmd),
             human: () =>
               (redeem ? `Exchanged the invitation for your own key, saved in profile ${name} (it is not shown).\n` : "") +
-              `Logged in as ${user.name} (${user.role})\nProfile: ${name} (${url}) key: ${keyPrefix}...` +
+              `Logged in as ${user.name} (${user.roles ? describeRoles(user.roles) : user.role})\nProfile: ${name} (${url}) key: ${keyPrefix}...` +
               (headers ? `\nHeaders: ${Object.keys(headers).join(", ")}` : ""),
           },
         );

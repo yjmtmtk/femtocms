@@ -34,11 +34,6 @@ export function canManagePeople(role: Role): boolean {
   return role === "admin" || role === "manager";
 }
 
-/** Whether `actor` may act on a user whose role is `target`, or give that role: an admin any role, a manager only manager, editor and contributor. */
-export function canManageRole(actor: Role, target: UserRole): boolean {
-  return actor === "admin" || (actor === "manager" && (target === "manager" || target === "editor" || target === "contributor"));
-}
-
 // ---- Role tables (0.36.0): one table per user, a role per collection plus "*" for every other collection. ----
 
 /** A value in a role table. `visitor` takes one collection out of `"*"`; it is never a caller's role. */

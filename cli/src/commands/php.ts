@@ -7,6 +7,7 @@ import { packageRoot } from "../deploy/site-config";
 import { print } from "../output";
 import { scanSite, type ScanCollection } from "../site/scan";
 import type { SiteRoute } from "../../../worker/src/site/routes";
+import { formatRolesArg, rolesJson, type RoleTable } from "../../../worker/src/core/roles";
 import { connectionFor, guarded, isJson } from "./shared";
 
 // `femtocms php --out <dir>`: makes a site folder servable from a PHP host (Apache .htaccess). femtocms.php is ours and
@@ -93,19 +94,22 @@ export function htaccessFor(routes: SiteRoute[], base = "/"): string {
   return lines.join("\n") + "\n";
 }
 
-interface UserRow { name: string; role: string; removedAt: string | null }
+interface UserRow { name: string; roles: RoleTable; removedAt: string | null }
 
-/** The reader user femtocms.php calls as: reused when active, added (or restored) when not. */
+/** The render user's table: a reader in every collection. */
+const RENDER_ROLES: RoleTable = { "*": "reader" };
+
+/** The reader user femtocms.php calls as: reused when active, added (or restored, with the reader table) when not. */
 async function ensureRenderUser(client: FemtoClient): Promise<void> {
   const { items } = await client.request<{ items: UserRow[] }>("GET", "/api/users");
   const found = items.find((u) => u.name.toLowerCase() === RENDER_USER && u.removedAt === null);
-  if (found && found.role !== "reader") {
+  if (found && rolesJson(found.roles) !== rolesJson(RENDER_ROLES)) {
     throw new Error(
-      `The user "${RENDER_USER}" exists with the role ${found.role}. femtocms.php needs a reader key: ` +
-        `change it with femtocms users set-role ${RENDER_USER} reader, then run this again`,
+      `The user "${RENDER_USER}" exists with the roles ${formatRolesArg(found.roles)}. femtocms.php needs a reader key: ` +
+        `change it with femtocms users update ${RENDER_USER} --roles reader, then run this again`,
     );
   }
-  if (!found) await client.request("POST", "/api/users", { json: { name: RENDER_USER, role: "reader" } });
+  if (!found) await client.request("POST", "/api/users", { json: { name: RENDER_USER, roles: RENDER_ROLES } });
 }
 
 export async function runPhpCommand(o: {

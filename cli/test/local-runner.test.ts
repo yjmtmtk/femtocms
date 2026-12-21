@@ -13,6 +13,9 @@ import { COMPATIBILITY_DATE, MINIFLARE_VERSION, bundledPaths, packageRoot } from
 import type { RunnerConfig, RunnerResult } from "../src/local-runner";
 import { FemtoClient } from "../src/client";
 import { exportCmd } from "../src/commands/transfer";
+import { keysCreate } from "../src/commands/keys";
+import { runPhpCommand } from "../src/commands/php";
+import { usersAdd, usersList, usersUpdate } from "../src/commands/users";
 import { localUrl, type LocalState } from "../src/deploy/local";
 
 // Integration tests: the runner bundled the way tsup ships it (miniflare external), started as its own Node process on
@@ -600,6 +603,62 @@ describe("local runner: the deploy's export of a private file", { timeout: 60_00
       expect(new URL(data.media[0]!.url).origin).toBe(new URL(base).origin);
       expect((await fetch(data.media[0]!.url)).status).toBe(404); // without the key it stays closed
       expect(new Uint8Array(readFileSync(join(out, "media", `${id}-cv.pdf`)))).toEqual(bytes);
+    } finally {
+      expect(await stop(run)).toBe(0);
+    }
+  });
+});
+
+describe("local runner: the commands that set up users, against the Worker", { timeout: 60_000 }, () => {
+  it("users add and update, a delegate's invitation and users list, and the php render user", async () => {
+    const state = join(tempDir("femtocms-runner-users-state-"), "state");
+    const K = generateKey();
+    const { main, wasm, migrationsDir } = bundledPaths();
+    const port = await freePort();
+    const run = startRunner({ mode: "serve", main, wasm, migrationsDir, state, d1Id: crypto.randomUUID(), port, key: K });
+    try {
+      await run.result;
+      const base = localUrl({ port } as LocalState);
+      const owner = new FemtoClient({ url: base, key: K });
+      for (const name of ["news", "column"]) {
+        expect((await api(port, "/api/collections", K, { name, fields: [{ name: "title", type: "text" }] })).status).toBe(201);
+      }
+      // A delegate, added with the short form and --can-invite.
+      const added = await usersAdd(owner, "dee", "reader,news=editor,column=contributor", true);
+      expect(added).toMatchObject({ restored: false, user: { name: "dee", roles: { "*": "reader", column: "contributor", news: "editor" }, canInvite: true, invitedBy: null } });
+      const deeKey = (await api(port, `/api/users/${added.user.id}/keys`, K, {})).json.key as string;
+      const dee = new FemtoClient({ url: base, key: deeKey });
+      // The delegate invites within their roles; the handover note names the table.
+      const hana = await usersAdd(dee, "hana", "news=contributor");
+      expect(hana.user).toMatchObject({ roles: { news: "contributor" }, canInvite: false, invitedBy: added.user.id });
+      const invited = (await keysCreate(dee, "hana", { invite: true })) as { invitation: string };
+      expect(invited.invitation.split("\n")[0]).toContain("as hana (contributor in news)");
+      // users list: the owner sees everyone; the delegate their invitees, with their keys counted.
+      const all = await usersList(owner);
+      expect(all.items.map((u) => [u.name, u.invitedBy, u.activeKeys !== null])).toEqual(
+        expect.arrayContaining([["hana", added.user.id, true], ["dee", null, true], ["owner", null, true]]),
+      );
+      const mine = await usersList(dee);
+      expect(mine.items.map((u) => [u.name, u.activeKeys])).toEqual([["hana", 1]]);
+      // Narrowing the delegate names the invitee now wider; independence and canInvite in one call.
+      const narrowed = await usersUpdate(owner, "dee", { roles: "reader,column=contributor" });
+      expect(narrowed).toMatchObject({ user: { roles: { "*": "reader", column: "contributor" } }, widerInvitees: ["hana"] });
+      const freed = await usersUpdate(owner, "hana", { independent: true, canInvite: true, name: "hanako" });
+      expect(freed.user).toMatchObject({ name: "hanako", invitedBy: null, canInvite: true });
+      expect((await usersUpdate(owner, "hanako", { canInvite: false })).user.canInvite).toBe(false);
+
+      // femtocms php: the render user is a reader everywhere; another table is refused with the new command.
+      const profile = { url: base, key: K };
+      const first = await runPhpCommand({ target: { name: "production", profile }, dir: tempDir("femtocms-runner-php-"), client: owner });
+      expect(first.key?.user).toBe("site-render");
+      const render = (await usersList(owner)).items.find((u) => u.name === "site-render")!;
+      expect(render.roles).toEqual({ "*": "reader" });
+      const again = await runPhpCommand({ target: { name: "production", profile }, dir: tempDir("femtocms-runner-php-"), client: owner });
+      expect(again.key?.user).toBe("site-render");
+      await usersUpdate(owner, "site-render", { roles: "reader,news=editor" });
+      await expect(runPhpCommand({ target: { name: "production", profile }, dir: tempDir("femtocms-runner-php-"), client: owner })).rejects.toThrow(
+        "change it with femtocms users update site-render --roles reader, then run this again",
+      );
     } finally {
       expect(await stop(run)).toBe(0);
     }

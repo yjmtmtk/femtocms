@@ -2,6 +2,15 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.38.1 (2026-12-22)
+
+Role descriptions that fit any work, not only a website. No role, right or API changes, and no database change.
+
+### Changed
+
+- The MCP instructions for people who can invite others say how to choose between contributor and editor by what the person does: a contributor writes their own drafts and an editor finalizes them (an article's writer, someone who files an expense or a daily report); people who must read each other's drafts are editors.
+- The reference describes contributor and editor the same way.
+
 ## 0.38.0 (2026-12-22)
 
 Reading the log from where you left off. An AI that works with others can now see exactly what changed since its last look, cheaply, by passing back the row id the last answer gave it. femtocms still notifies no one: each AI looks by itself. No database change.

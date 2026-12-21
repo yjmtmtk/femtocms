@@ -144,4 +144,14 @@ describe("child keys with a narrower table", () => {
     expect(refused.isError).toBe(true);
     expect(errorOf(refused)).toMatchObject(wider("payroll (reader; you are visitor)"));
   });
+
+  it("MCP create_child_key with roles null makes a plain child key, as the HTTP API does", async () => {
+    const root = await userKey({ "*": "editor" }, "hana");
+    const r = await call(await connect(root), "create_child_key", { label: "plain", roles: null });
+    expect(r.isError, r.content[0].text).toBeFalsy();
+    const out = JSON.parse(r.content[0].text);
+    expect(out.info.roles).toBeNull();
+    expect(await env.DB.prepare("SELECT roles FROM keys WHERE id = ?").bind(out.info.id).first()).toEqual({ roles: null });
+    expect((await json(await api("GET", "/api/me", { key: out.key }))).user).not.toHaveProperty("keyRoles");
+  });
 });

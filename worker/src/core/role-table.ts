@@ -29,7 +29,12 @@ export function seesDraftsOf(ctx: Ctx, collection: string): "all" | "own" | "non
   return canPublish(role) ? "all" : role === "contributor" ? "own" : "none";
 }
 
-/** Whether a caller that sees the drafts `drafts` says reads an entry with these facts (the drafts rule of canRead and of holderReadable). */
+/**
+ * Whether a caller that sees the drafts `drafts` says reads an entry with these facts (the drafts rule of canRead and of
+ * holderReadable). The same contributor rule (published, or created by the caller) is also written in SQL, four times:
+ * visibleWhere (query.ts), mediaOpenSql's heldBy (media-access.ts), listTrash (trash.ts) and the activity band
+ * (activity.ts). A change to the rule changes all five.
+ */
 export function readsDraftOf(drafts: "all" | "own" | "none", userId: string | undefined, row: { status: Status; createdBy: string | null }): boolean {
   return drafts === "all" || (drafts === "own" && (row.status === "published" || (row.createdBy !== null && row.createdBy === userId)));
 }

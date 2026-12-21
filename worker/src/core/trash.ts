@@ -212,15 +212,13 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
   const found = await findItem(ctx, kind, id);
   if (found?.entry) {
     const e = found.entry;
-    // An entry where the caller has no role is refused whether or not it is in the trash; one a staff caller cannot read
-    // (a contributor and another's draft) is not found, in the trash or not. An entry of a collection hidden from the caller
-    // is an unknown id.
+    // An entry where the caller has no role is refused whether or not it is in the trash. One a staff caller cannot read
+    // (a contributor and another's draft), in the trash or not, and an entry of a collection hidden from the caller are an
+    // unknown id: the answer names neither the entry's existence nor its collection.
     const known = { public: e.cpublic === 1 };
     if (readsAsUnknown(ctx, e.cname, known)) throw notInTrash(id);
     assertRoleIn(ctx, e.cname, known);
-    if (isStaff(roleIn(ctx, e.cname)) && !canRead(ctx, { name: e.cname, public: e.cpublic === 1 }, readFacts(e))) {
-      throw entryNotFound(e.cname, id);
-    }
+    if (isStaff(roleIn(ctx, e.cname)) && !canRead(ctx, { name: e.cname, public: e.cpublic === 1 }, readFacts(e))) throw notInTrash(id);
   }
   if (!found?.trashed) throw notInTrash(id);
 

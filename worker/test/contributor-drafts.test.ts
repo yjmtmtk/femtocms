@@ -5,7 +5,7 @@ import { batchReads, saveEntries } from "../src/core/batch";
 import { createCollection } from "../src/core/collections";
 import { createCtx } from "../src/core/context";
 import {
-  createEntry, getEntryRecord, listEntryRecords, publishEntry, requestReview, restoreRevision, updateEntry,
+  createEntry, getEntryRecord, listEntryRecords, publishEntry, putSingle, requestReview, restoreRevision, updateEntry,
 } from "../src/core/entries";
 import { uploadMedia } from "../src/core/media";
 import { trashMediaMany } from "../src/core/media-delete";
@@ -115,11 +115,11 @@ describe("a contributor reads only its own drafts", () => {
     await expect(batch(c1(), [{ id: t, data: { title: "x" } }])).rejects.toMatchObject({
       code: "validation_failed", items: [{ index: 0, ...notFound(t) }],
     });
-    // In the trash, its revisions and its restore stay not found.
+    // In the trash, its revisions stay not found, and its restore from the trash answers as an unknown id.
     await trashEntry(c2(), "inbox", t);
     await expect(listRevisions(c1(), "inbox", t)).rejects.toMatchObject(notFound(t));
     await expect(restoreRevision(c1(), "inbox", t, theirRev)).rejects.toMatchObject(notFound(t));
-    await expect(restoreFromTrash(c1(), t)).rejects.toMatchObject(notFound(t));
+    await expect(restoreFromTrash(c1(), t)).rejects.toMatchObject({ code: "not_found", message: `"${t}" not found in the trash` });
 
     // Its own draft works on each.
     const m = s.mine;
@@ -268,6 +268,38 @@ describe("a contributor's conflicts and refusals name only entries it can read",
     await expect(batch(k1(), [{ slug: "new-two", create: true, data: { code: "B" } }])).rejects.toMatchObject({
       items: [{ index: 0, hint: `code is used by ${published} (slug "s-pub"). Use another value.` }],
     });
+  });
+
+  it("restoreRevision and PUT of a single refuse a value held by another's draft as create does; publish names it as create does for an editor", async () => {
+    const unnamed = { code: "validation_failed", message: "Invalid input", hint: "Use another value." };
+    const refusal = (p: Promise<unknown>) => p.then(() => null, (e: { code: string; message: string; hint?: string }) => ({ code: e.code, message: e.message, hint: e.hint }));
+    // restoreRevision: the revision holds "X", which another's draft took meanwhile.
+    const mine = (await createEntry(k1(), "uniq", { data: { code: "X" } })).id;
+    await updateEntry(k1(), "uniq", mine, { data: { code: "Y" } });
+    const rev = (await listRevisions(k1(), "uniq", mine))[0]!.id;
+    const other = (await createEntry(k2(), "uniq", { slug: "s-x", data: { code: "X" } })).id;
+    const restored = await refusal(restoreRevision(k1(), "uniq", mine, rev));
+    expect(restored).toEqual(unnamed);
+    expect(restored).toEqual(await refusal(createEntry(k1(), "uniq", { data: { code: "X" } })));
+    expect(JSON.stringify(restored)).not.toMatch(new RegExp(`${other}|s-x`));
+
+    // PUT of a single: its entry now is the caller's own draft; another's draft in the trash holds "A".
+    await createCollection(admin(), { name: "one", kind: "single", public: false, fields: [{ name: "code", type: "text", unique: true }] });
+    const o1 = () => userCtx({ one: "contributor" }, "u_c1", "c1");
+    const o2 = () => userCtx({ one: "contributor" }, "u_c2", "c2");
+    const held = (await putSingle(o2(), "one", { data: { code: "A" } })).id;
+    await trashEntry(o2(), "one", held);
+    await putSingle(o1(), "one", { data: { code: "B" } });
+    const put = await refusal(putSingle(o1(), "one", { data: { code: "A" } }));
+    expect(put).toEqual(unnamed);
+    expect(JSON.stringify(put)).not.toContain(held);
+
+    // publish: whoever publishes reads every draft there, so the holder is named, as its create names it.
+    const dup = (await createEntry(k3(), "uniq", { data: { code: "D" } })).id;
+    await env.DB.prepare("UPDATE entries SET data = json_set(data, '$.code', 'A') WHERE id = ?").bind(dup).run();
+    const published = await refusal(publishEntry(k3(), "uniq", dup));
+    expect(published).toEqual({ code: "validation_failed", message: "Invalid input", hint: `code is used by ${theirs} (slug "s-theirs"). Use another value.` });
+    expect(published).toEqual(await refusal(createEntry(k3(), "uniq", { data: { code: "A" } })));
   });
 
   it("a submitter's answer is unchanged: no holder is ever named", async () => {

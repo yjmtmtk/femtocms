@@ -390,7 +390,7 @@
       "version": "0.37.0",
       "render": false,
       "php": false,
-      "text": "Private files open only for someone who can read an entry holding them, an editor (or above) of the collection, or the uploader. A reader key no longer opens a file that only a draft holds, and a private file with no uploader on record stays closed to everyone but editors. A site's server serving files of published entries is unaffected. Links already issued keep working until they end."
+      "text": "Private files open only for someone who can read an entry holding them, an editor (or above) of the collection, or the uploader. A reader key no longer opens a file that only a draft holds, and an unheld private file with no uploader on record stays closed to everyone but editors. A site's server serving files of published entries is unaffected. Links already issued keep working until they end."
     },
     {
       "version": "0.37.0",

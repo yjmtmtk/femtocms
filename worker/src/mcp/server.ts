@@ -862,7 +862,7 @@ function registerKeyTools(server: McpServer, ctx: Ctx): void {
       where: whereRule.optional().describe(
         "Where the child key may be used from, inside your key's rule: { ip: [...], host: [...] } (each optional). Leave out to follow your key's rule alone.",
       ),
-      roles: childRoleTable.optional().describe(
+      roles: childRoleTable.nullable().optional().describe(
         "Fewer rights for the child key, such as {\"*\": \"reader\"} or {\"news\": \"contributor\"}: a table of reader, contributor, editor and visitor, never wider than your roles. A later change to your roles narrows the child too. Leave out for your own rights.",
       ),
     },

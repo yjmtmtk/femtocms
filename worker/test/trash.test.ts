@@ -509,6 +509,20 @@ describe("contributors and editors", () => {
     expect((await getEntryRecord(admin(), "news", e.id)).status).toBe("draft");
   });
 
+  it("a contributor restoring another's draft, live or trashed, gets exactly an unknown id's answer", async () => {
+    const thrown = (p: Promise<unknown>) => p.then(() => null, (e: { code: string; message: string; hint?: string }) => ({ code: e.code, message: e.message, hint: e.hint }));
+    const unknown = (id: string) => thrown(restoreFromTrash(hanako(), id));
+    const live = await createEntry(admin(), "news", { data: { title: "live draft" } });
+    const gone = await createEntry(admin(), "news", { data: { title: "trashed draft" } });
+    await trashEntry(admin(), "news", gone.id);
+    for (const id of [live.id, gone.id]) {
+      const answer = await thrown(restoreFromTrash(hanako(), id));
+      const asUnknown = await unknown("e_zzzzzzzzzzzz");
+      expect(answer).toEqual({ ...asUnknown, message: `"${id}" not found in the trash` });
+      expect(answer!.message).not.toContain("news");
+    }
+  });
+
   it("a contributor cannot trash its own published entry, nor restore it after an admin trashed it", async () => {
     const e = await hanakosPublished();
     await expect(trashEntry(hanako(), "news", e.id))

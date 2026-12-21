@@ -37,10 +37,10 @@ const inHint = (ctx: Ctx, collection: string, role: Role, hint: string): string 
 /**
  * A staff role in `collection`: assertRoleIn (no role there is refused first, whatever the role elsewhere; a hidden name is
  * judged as an unknown one), then a role below contributor there is refused with assertStaff's message. Returns the role in
- * the collection. `known`: the collection as the caller read it, for assertRoleIn.
+ * the collection.
  */
-export function assertStaffIn(ctx: Ctx, collection: string, known?: { public: boolean } | null): Role {
-  const role = assertRoleIn(ctx, collection, known);
+export function assertStaffIn(ctx: Ctx, collection: string): Role {
+  const role = assertRoleIn(ctx, collection);
   if (isStaff(role)) return role;
   if (role === "public") throw authRequired();
   throw deny(STAFF_MESSAGE, inHint(ctx, collection, role, staffHint(role)));

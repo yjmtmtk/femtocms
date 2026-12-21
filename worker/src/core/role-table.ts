@@ -4,8 +4,9 @@
 // role in every collection. Every read-visibility check asks readRoleIn, every write asks assertRoleIn before its role check,
 // and every SQL filter by collection comes from collectionsAtLeast. A user's table here is the effective one (0.37.0): expanded
 // at authentication so a "*" of reader, contributor or editor reaches no restricted collection the table does not name, and met
-// with the calling key's own table. A restricted collection that neither table names stays hidden from the caller: its name
-// answers as an unknown one, and no "Your roles" line names it.
+// with the calling key's own table. A restricted collection that neither table names stays hidden from the caller: a write or
+// a staff read naming it answers as for an unknown name (a public one included: visitors still read it), and no "Your roles"
+// line names it.
 import type { CallerUser, Ctx } from "./context";
 import { FemtoError } from "./errors";
 import type { Viewer } from "./query";
@@ -59,28 +60,30 @@ export function shownRoles(user: CallerUser): RoleTable {
 }
 
 /**
- * Whether `collection` answers the caller as an unknown name: it is hidden from the caller (CallerUser.hidden) and the
- * collection is known to be non-public or not live (a public collection's existence is public). `known` is the collection as
- * the caller's site read it (null: none live); without it the request's memo answers (settleHidden reads a hidden name into
- * it). A hidden name not known yet is not unknown: its write is refused as any collection without a role is.
+ * Whether a write or a staff read naming `collection` answers the caller as for an unknown name: it is hidden from the caller
+ * (CallerUser.hidden). A public one too (owner decision: hide): visitors read it, so reads by visitor rights still find it
+ * (readableBy), but a write names it as a collection that does not exist.
  */
-export function readsAsUnknown(ctx: Ctx, collection: string, known?: { public: boolean } | null): boolean {
-  if (!ctx.user?.hidden.includes(collection)) return false;
-  const c = known !== undefined ? known : ctx.memo?.byName.get(collection);
-  return c === null || (c !== undefined && !c.public);
+export function readsAsUnknown(ctx: Ctx, collection: string): boolean {
+  return ctx.user?.hidden.includes(collection) ?? false;
 }
 
 /**
- * The collection a lookup found for the caller (null: none): a hidden non-public one is none, as for an unknown name. Every
- * lookup a write or a staff read goes through passes its result here, so a hidden name runs the unknown name's flow.
+ * The collection a lookup found for the caller (null: none): a hidden one is none, as for an unknown name. Every lookup a
+ * write or a staff read goes through passes its result here, so a hidden name runs the unknown name's flow.
  */
-export function foundBy<C extends { public: boolean }>(ctx: Ctx, collection: string, c: C | null): C | null {
-  return c && !c.public && ctx.user?.hidden.includes(collection) ? null : c;
+export function foundBy<C>(ctx: Ctx, collection: string, c: C | null): C | null {
+  return c && readsAsUnknown(ctx, collection) ? null : c;
+}
+
+/** The collection a read found (null: none): foundBy, except that a hidden public one is found (visitors read it). */
+export function readableBy<C extends { public: boolean }>(ctx: Ctx, collection: string, c: C | null): C | null {
+  return c && c.public ? c : foundBy(ctx, collection, c);
 }
 
 /** The role a write in `collection` is judged by: roleIn, or for a name that reads as unknown, the role "*" gives every unknown name. */
-export function writeRoleIn(ctx: Ctx, collection: string, known?: { public: boolean } | null): Role {
-  return readsAsUnknown(ctx, collection, known) ? roleOf(ctx.user!.roles, "*") : roleIn(ctx, collection);
+export function writeRoleIn(ctx: Ctx, collection: string): Role {
+  return readsAsUnknown(ctx, collection) ? roleOf(ctx.user!.roles, "*") : roleIn(ctx, collection);
 }
 
 /**
@@ -89,11 +92,11 @@ export function writeRoleIn(ctx: Ctx, collection: string, known?: { public: bool
  * caller's roles (shownRoles). A name that reads as unknown is judged by the role of "*" (writeRoleIn), as an unknown name
  * is: the checks that follow and the lookup (foundBy) answer as for one. Returns the role the write is judged by.
  */
-export function assertRoleIn(ctx: Ctx, collection: string, known?: { public: boolean } | null): Role {
-  const role = writeRoleIn(ctx, collection, known);
+export function assertRoleIn(ctx: Ctx, collection: string): Role {
+  const role = writeRoleIn(ctx, collection);
   if (!ctx.user || role !== "public") return role;
   const u = ctx.user, c = collection;
-  const unknown = readsAsUnknown(ctx, c, known);
+  const unknown = readsAsUnknown(ctx, c);
   const keyCaused = u.keyRoles !== null && roleOf(expandTable(u.storedRoles, u.restricted), unknown ? "*" : c) !== "public";
   throw new FemtoError("forbidden", `This key has no role in "${c}"`, {
     hint: keyCaused

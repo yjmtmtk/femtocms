@@ -209,31 +209,68 @@ describe("restricted collections", () => {
     });
   });
 
-  it("a restricted public collection reads as public to everyone and is written only by named users", async () => {
+  it("a restricted public collection reads as public to everyone; a write by a \"*\" it does not reach answers as an unknown name", async () => {
     await created("POST", "/api/collections", { name: "site", restricted: true, fields: [title] });
     const liveId = (await created("POST", "/api/site", { data: { title: "live" }, status: "published" })).id;
     await created("POST", "/api/site", { data: { title: "draft" } });
     const reader = await userKey({ "*": "reader" }, "rea");
+    const con = await userKey({ "*": "contributor" }, "con");
     const ed = await userKey({ "*": "editor" }, "ed");
+    const news = await userKey({ news: "editor" }, "nws");
     const siteEd = await userKey({ "*": "editor", site: "editor" }, "sed");
     for (const key of [null, reader, ed]) {
       const items = (await json(await api("GET", "/api/site", { key }))).items.map((e: { data: { title: string } }) => e.data.title);
       expect(items, String(key)).toEqual(["live"]);
+      expect((await api("GET", `/api/site/${liveId}`, { key })).status, String(key)).toBe(200);
     }
     expect(await names(reader)).not.toContain("site"); // a user lists the collections it reads as a reader or above
-    // Its existence is public: a write is the usual refusal, its hint leaving the hidden names out.
-    const noRole = {
-      code: "forbidden", message: 'This key has no role in "site"', hint: 'Your roles: editor. Ask a manager or admin to give you a role in "site".',
-    };
-    for (const [method, path, body] of [
-      ["POST", "/api/site", { data: { title: "x" } }], ["PATCH", `/api/site/${liveId}`, { data: { title: "x" } }],
-      ["POST", "/api/site/batch", { items: [{ data: { title: "x" } }] }],
-    ] as const) {
-      const res = await api(method, path, { key: ed, body });
-      expect(res.status, path).toBe(403);
-      expect((await json(res)).error, path).toEqual(noRole);
+    // The owner hides a restricted collection from those it does not reach: a write answers exactly as for an unknown name.
+    const media = (await created("POST", "/api/media?new=1", { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "p.png" })).id;
+    const writes: [string, (c: string) => string, unknown?][] = [
+      ["POST", (c) => `/api/${c}`, { data: { title: "x" } }],
+      ["POST", (c) => `/api/${c}`, { data: { title: "x" }, status: "published" }],
+      ["PUT", (c) => `/api/${c}`, { data: { title: "x" } }],
+      ["PATCH", (c) => `/api/${c}/${liveId}`, { data: { title: "x" } }],
+      ["DELETE", (c) => `/api/${c}/${liveId}`],
+      ["POST", (c) => `/api/${c}/${liveId}/publish`],
+      ["POST", (c) => `/api/${c}/${liveId}/unpublish`],
+      ["POST", (c) => `/api/${c}/${liveId}/review`],
+      ["POST", (c) => `/api/${c}/batch`, { items: [{ data: { title: "x" } }] }],
+      ["POST", (c) => `/api/${c}/${liveId}/preview`, {}],
+      ["GET", (c) => `/api/${c}/${liveId}/revisions`],
+      ["POST", (c) => `/api/${c}/${liveId}/revisions/r_x/restore`],
+      ["POST", (c) => `/api/media?new=1&private=${c}`, { base64: btoa(String.fromCharCode(...fixtures.png)), filename: "h.png" }],
+      ["POST", (c) => `/api/media/${media}/copy`, (c: string) => ({ private: c })],
+    ];
+    const asFor = (text: string, c: string) => JSON.parse(text.replaceAll(c, "<c>"));
+    for (const key of [reader, con, ed, news]) {
+      for (const [method, path, body] of writes) {
+        const bodyOf = (c: string) => (typeof body === "function" ? (body as (c: string) => unknown)(c) : body);
+        const hidden = await api(method, path("site"), { key, body: bodyOf("site") });
+        const unknown = await api(method, path("nope"), { key, body: bodyOf("nope") });
+        const at = `${key.slice(0, 9)} ${method} ${path("site")} ${JSON.stringify(bodyOf("site"))}`;
+        expect(hidden.status, at).toBe(unknown.status);
+        expect(asFor(await hidden.text(), "site"), at).toEqual(asFor(await unknown.text(), "nope"));
+      }
     }
-    expect(errorOf(await call(await connect(ed), "create_entry", { collection: "site", data: { title: "x" } }))).toMatchObject(noRole);
+    for (const key of [con, ed, news]) {
+      const client = await connect(key);
+      const hidden = errorOf(await call(client, "create_entry", { collection: "site", data: { title: "x" } }));
+      const unknown = errorOf(await call(client, "create_entry", { collection: "nope", data: { title: "x" } }));
+      expect(asFor(JSON.stringify(hidden), "site")).toEqual(asFor(JSON.stringify(unknown), "nope"));
+    }
+    expect((await json(await api("POST", "/api/site", { key: ed, body: { data: { title: "x" } } }))).error)
+      .toEqual({ code: "not_found", message: 'Collection "site" not found', hint: NOT_FOUND_HINT });
+    // Trash: a restore by the id of one of its entries is an unknown id.
+    expect((await api("DELETE", `/api/site/${liveId}`, { key: K })).status).toBe(204);
+    expect((await json(await api("POST", `/api/trash/${liveId}/restore`, { key: ed }))).error.message).toBe(`"${liveId}" not found in the trash`);
+    expect((await api("POST", `/api/trash/${liveId}/restore`, { key: K })).status).toBe(200);
+    // A table that names it, even as visitor, is refused as written; one that gives a role writes.
+    const vis = await userKey({ "*": "editor", site: "visitor" }, "svis");
+    expect((await json(await api("POST", "/api/site", { key: vis, body: { data: { title: "x" } } }))).error).toEqual({
+      code: "forbidden", message: 'This key has no role in "site"',
+      hint: 'Your roles: editor in every other collection; none in site. Ask a manager or admin to give you a role in "site".',
+    });
     expect((await api("POST", "/api/site", { key: siteEd, body: { data: { title: "x" } } })).status).toBe(201);
     expect((await json(await api("GET", "/api/site?status=all", { key: siteEd }))).items).toHaveLength(3);
   });
@@ -443,7 +480,7 @@ describe("child keys with their own table", () => {
     const child = await childWithTable(del, { "*": "editor" });
     const refused = await api("POST", "/api/users", { key: child, body: { name: "z", roles: { "*": "reader", news: "editor" } } });
     expect(refused.status).toBe(403);
-    expect((await json(refused)).error).toMatchObject({ code: "forbidden", message: "This operation requires the manager or admin role" });
+    expect((await json(refused)).error).toMatchObject({ code: "forbidden", message: "A child key with its own roles never invites or manages people" });
     expect((await json(await api("GET", "/api/me", { key: child }))).user.canInvite).toBe(false);
     // The root key's effective table holds hr-files: visitor, but its guard compares the stored text.
     const res = await api("POST", "/api/users", { key: del, body: { name: "z", roles: { "*": "reader", news: "editor" } } });

@@ -438,7 +438,6 @@ describe("per collection: media, trash, log", () => {
 
 describe("restricted collections (0.37.0)", () => {
   const R = ["ledger"];
-  const thrown = (f: () => void) => { try { f(); } catch (x) { return x as FemtoError; } return null; };
 
   it("restrictedNames reads the restricted collections, live or in the trash, sorted", async () => {
     expect(await restrictedNames(admin())).toEqual([]);
@@ -457,13 +456,8 @@ describe("restricted collections (0.37.0)", () => {
     expect([roleIn(t, "ledger"), readRoleIn(t, "ledger"), roleIn(t, "news")]).toEqual(["public", "public", "editor"]);
     expect(collectionsAtLeast(t, "reader")).toEqual({ all: true, except: ["ledger"] });
     expect(publicMediaRole(t)).toBe("editor");
-    // Hidden: once known non-public, a write is judged by "*" as an unknown name is (and its lookup finds none); not known
-    // yet, it is refused as a collection without a role is, never passed.
-    expect(assertRoleIn(t, "ledger", { public: false })).toBe("editor");
-    expect(assertRoleIn(t, "ledger", null)).toBe("editor");
-    const e = thrown(() => assertRoleIn(t, "ledger"))!;
-    expect([e.code, e.message]).toEqual(["forbidden", 'This key has no role in "ledger"']);
-    expect(thrown(() => assertRoleIn(t, "ledger", { public: true }))!.code).toBe("forbidden");
+    // Hidden, public or not: a write is judged by "*" as an unknown name is, and its lookup finds none.
+    expect(assertRoleIn(t, "ledger")).toBe("editor");
     await expect(getCollection(t, "ledger")).rejects.toMatchObject({ code: "not_found" });
     expect((await listCollections(t)).map((c) => c.name)).not.toContain("ledger");
     await expect(createEntry(t, "ledger", { data: { title: "x" } })).rejects.toMatchObject({ code: "not_found", message: 'Collection "ledger" not found' });

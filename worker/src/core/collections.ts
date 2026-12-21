@@ -181,15 +181,6 @@ async function memoizedCollection(ctx: Ctx, name: string): Promise<Collection | 
 }
 
 /**
- * Before a write's role check, where the collection is not read yet: a name hidden from the caller (CallerUser.hidden) is
- * read into the memo, so the check knows whether it reads as unknown (readsAsUnknown) or is public. One read at most, for
- * hidden names only.
- */
-export async function settleHidden(ctx: Ctx, name: string): Promise<void> {
-  if (ctx.user?.hidden.includes(name)) await memoizedCollection(ctx, name);
-}
-
-/**
  * What the page title, og:title and the built-in markup read is the top-level field named "title": say so when there is
  * none. A private collection is on no page, so it is not told.
  */

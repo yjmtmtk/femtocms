@@ -3,7 +3,7 @@ import { entryAction, entryLabel, logRows, type Action, type ActivityRow } from 
 import { balanceAssertion, guardRefusal, ledgerIssues, ledgerOf, lineOf, touchedGroups } from "./balance";
 import {
   collectionFrom, collectionStatement, definitionGuardOf, getCollection, memoMark,
-  rememberCollection, settleHidden, toCollection, type CollectionRow,
+  rememberCollection, toCollection, type CollectionRow,
 } from "./collections";
 import type { Ctx } from "./context";
 import { d1ErrorText, isUniqueViolation } from "./d1";
@@ -16,7 +16,7 @@ import { addedMediaIssues, assertAddableMedia, MEDIA_NOT_FOUND, mediaOfCollectio
 import { buildListQuery, runPage, type ListParams } from "./query";
 import { capsOf } from "./plan";
 import { entryRowWithTrash, revisionRow, revisionStatements, sameContent } from "./revisions";
-import { foundBy, holderReadable, readRoleIn, readsDraftOf, roleIn, seesDraftsOf, viewerIn } from "./role-table";
+import { foundBy, holderReadable, readableBy, readRoleIn, readsDraftOf, roleIn, seesDraftsOf, viewerIn } from "./role-table";
 import type { Collection, EntryRecord, Status } from "./types";
 import { uniqueIssues, uniqueStatements, uniqueTakenWhileSaving } from "./unique";
 import { validateData, type ValidateResult } from "./validate";
@@ -132,9 +132,12 @@ async function targetOf(
   return t;
 }
 
-/** The Target's collection, or the unknown collection's answer (a hidden non-public one too: foundBy). */
-function liveCollection(ctx: Ctx, t: Target, name: string): Collection {
-  const c = foundBy(ctx, name, t.collection);
+/**
+ * The Target's collection, or the unknown collection's answer: for a write, a hidden one too (foundBy); for a read
+ * (`read`), a hidden one that is not public (readableBy: visitors read a public one).
+ */
+function liveCollection(ctx: Ctx, t: Target, name: string, read = false): Collection {
+  const c = read ? readableBy(ctx, name, t.collection) : foundBy(ctx, name, t.collection);
   if (!c) throw collectionNotFound(name);
   return c;
 }
@@ -146,15 +149,14 @@ function liveRow(t: Target, c: Collection, idOrSlug: string): EntryRow {
 
 /**
  * Writes: a collection where the caller has no role, then readers and the public are turned away before anything about the
- * collection is told (`check`, assertStaffIn by default: both in that order; a hidden name, read first by settleHidden, is
- * judged as an unknown one), then a missing collection, then a missing entry or one the caller cannot read (canRead). The
+ * collection is told (`check`, assertStaffIn by default: both in that order; a hidden name is judged as an unknown
+ * one), then a missing collection, then a missing entry or one the caller cannot read (canRead). The
  * caller then checks the edit rule.
  */
 async function writeTarget(
   ctx: Ctx, collection: string, idOrSlug: string, pre: Target | undefined,
   check: (ctx: Ctx, collection: string) => unknown = assertStaffIn,
 ): Promise<{ c: Collection; row: EntryRow }> {
-  await settleHidden(ctx, collection);
   check(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(ctx, t, collection);
@@ -229,7 +231,7 @@ export async function getEntriesWithCollections(
  */
 export async function getEntryRecord(ctx: Ctx, collection: string, idOrSlug: string | null, pre?: Target): Promise<EntryRecord> {
   const t = await targetOf(ctx, collection, idOrSlug, pre, { formerSlug: true });
-  const c = liveCollection(ctx, t, collection);
+  const c = liveCollection(ctx, t, collection, true);
   const label = idOrSlug ?? collection;
   if (readRoleIn(ctx, c.name) === "public" && !c.public) throw entryNotFound(collection, label);
   const row = t.row ?? (idOrSlug === null ? null : t.formerRow);
@@ -266,7 +268,7 @@ export async function listEntryRecords(ctx: Ctx, collection: string, params: Lis
 
 export async function getSingle(ctx: Ctx, collection: string): Promise<EntryRecord> {
   const t = await targetOf(ctx, collection, null, undefined);
-  assertSingle(liveCollection(ctx, t, collection), "GET /api/<name>");
+  assertSingle(liveCollection(ctx, t, collection, true), "GET /api/<name>");
   return getEntryRecord(ctx, collection, null, t);
 }
 
@@ -379,7 +381,6 @@ async function checkedWrite(ctx: Ctx, c: Collection, s: PlanStart, row: EntryRow
  * getCollection would not); a submitter sets no publish times and writes no single collection.
  */
 export async function createEntry(ctx: Ctx, collection: string, input: EntryInput, pre?: Target): Promise<EntryRecord> {
-  await settleHidden(ctx, collection);
   assertCanCreate(ctx, input.status ?? "draft", collection);
   const submitter = roleIn(ctx, collection) === "submitter";
   if (submitter && (input.publishedAt !== undefined || input.unpublishAt !== undefined)) {
@@ -523,7 +524,6 @@ export async function requestReview(ctx: Ctx, collection: string, idOrSlug: stri
 export async function putSingle(
   ctx: Ctx, collection: string, input: { data: unknown; status?: Status }, pre?: Target,
 ): Promise<EntryRecord> {
-  await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, null, pre);
   const c = liveCollection(ctx, t, collection);
@@ -546,7 +546,6 @@ const REVISION_MISSING_HINT = "The revision uses media or entries that are missi
 export async function restoreRevision(
   ctx: Ctx, collection: string, idOrSlug: string, revisionId: string, pre?: Target,
 ): Promise<EntryRecord> {
-  await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const t = await targetOf(ctx, collection, idOrSlug, pre);
   const c = liveCollection(ctx, t, collection);

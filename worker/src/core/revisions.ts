@@ -1,5 +1,5 @@
 import { assertStaff } from "./access";
-import { getCollectionRow, settleHidden } from "./collections";
+import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { canRead, readFacts, type EntryRow } from "./entries";
 import { entryNotFound, FemtoError } from "./errors";
@@ -171,7 +171,6 @@ function toSummary(c: Collection, r: RevisionRow, names: Map<string, string>): R
 async function revisionsTarget(ctx: Ctx, collection: string, idOrSlug: string): Promise<{ c: Collection; entry: EntryRow }> {
   assertStaff(ctx);
   // A hidden collection is judged as an unknown name (writeRoleIn) and then not found (getCollectionRow).
-  await settleHidden(ctx, collection);
   if (!isStaff(writeRoleIn(ctx, collection))) throw entryNotFound(collection, idOrSlug);
   const c = await getCollectionRow(ctx, collection);
   const entry = await entryRowWithTrash(ctx, c, idOrSlug);

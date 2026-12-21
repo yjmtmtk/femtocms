@@ -2,7 +2,7 @@ import { assertCanTrash, assertStaff, assertStaffIn, canChangeMediaOf, limitedMe
 import { ENTRY_TITLE_SQL, logSelect, mediaLabelSql } from "./activity";
 import { balanceAssertion, balanceRefusal, guardRefusal, isBalanceFailure, ledgerOf, ledgerReadable, lineOf, restoreRefusal, type LineMove } from "./balance";
 import {
-  collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged, settleHidden,
+  collectionChangedWhileSaving, definitionGuard, definitionGuardOf, forgetCollections, getCollectionRow, isDefinitionChanged,
 } from "./collections";
 import type { Ctx } from "./context";
 import { canRead, changedWhileSaving, readFacts } from "./entries";
@@ -52,7 +52,6 @@ const notInTrash = (id: string) =>
   new FemtoError("not_found", `"${id}" not found in the trash`, { hint: "See what is in the trash with trash list, or list_trash over MCP." });
 
 export async function trashEntry(ctx: Ctx, collection: string, idOrSlug: string): Promise<void> {
-  await settleHidden(ctx, collection);
   assertStaffIn(ctx, collection);
   const c = await getCollectionRow(ctx, collection);
   const row = await ctx.db
@@ -215,9 +214,8 @@ export async function restoreFromTrash(ctx: Ctx, id: string): Promise<TrashItem>
     // An entry where the caller has no role is refused whether or not it is in the trash. One a staff caller cannot read
     // (a contributor and another's draft), in the trash or not, and an entry of a collection hidden from the caller are an
     // unknown id: the answer names neither the entry's existence nor its collection.
-    const known = { public: e.cpublic === 1 };
-    if (readsAsUnknown(ctx, e.cname, known)) throw notInTrash(id);
-    assertRoleIn(ctx, e.cname, known);
+    if (readsAsUnknown(ctx, e.cname)) throw notInTrash(id);
+    assertRoleIn(ctx, e.cname);
     if (isStaff(roleIn(ctx, e.cname)) && !canRead(ctx, { name: e.cname, public: e.cpublic === 1 }, readFacts(e))) throw notInTrash(id);
   }
   if (!found?.trashed) throw notInTrash(id);

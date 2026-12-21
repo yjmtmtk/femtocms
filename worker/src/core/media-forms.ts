@@ -2,7 +2,7 @@
 // size, type and accept list are checked before a byte is stored, and a submitter key (a form on a public page) may upload
 // a file for such a field when the field says how large a file may be (maxSize; submitterUpload, in media-upload.ts).
 import { assertStaffIn } from "./access";
-import { getCollectionRow, settleHidden } from "./collections";
+import { getCollectionRow } from "./collections";
 import type { Ctx } from "./context";
 import { FemtoError } from "./errors";
 import { acceptMatches, cleanFile, PRIVATE_SHAPE } from "./media";
@@ -26,7 +26,6 @@ export async function resolveUploadField(ctx: Ctx, value: string): Promise<Uploa
     });
   }
   const [, collection, name] = m;
-  await settleHidden(ctx, collection);
   if (roleIn(ctx, collection) !== "submitter") assertStaffIn(ctx, collection);
   const row = await getCollectionRow(ctx, collection);
   const field = row.fields.find((f) => f.name === name);
@@ -98,7 +97,6 @@ export async function uploadCollection(ctx: Ctx, opts: { private?: string; field
     return field.collection;
   }
   if (named === undefined) return null;
-  await settleHidden(ctx, named);
   assertStaffIn(ctx, named);
   const problem = await privateTargetProblem(ctx, named);
   if (problem !== null) {

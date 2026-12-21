@@ -2,6 +2,15 @@
 
 Release notes for femtocms. Until 1.0, a release may remove things instead of keeping them for compatibility. Each entry says what changed and, where it matters, what to do.
 
+## 0.37.1 (2026-12-22)
+
+A speed fix for lists of files. No database change.
+
+### Changed
+
+- **Large entries no longer slow down lists of files.** The media list (and its count), the media of the trash list and a contributor's log page checked an entry over 200,000 characters against every file of its collection, one full read of the entry per file: on real D1, a 1.5 MB entry in a collection of about 240 files took a contributor's media list from about 45 ms to about 880 ms. Such an entry is now read in pieces of 200,000 characters that overlap by 13 (an id is 14), each split like a shorter entry, so it costs about what a short entry costs per character; entries of 200,000 characters or fewer are read as before. Measured locally with 240 files and a 1.5 MB entry: 341 ms to 14 ms, 732 to 514 rows read. The files a list opens are unchanged.
+- **Rows read still grow with `m_` in the text.** Each `m_` in an entry of those collections (such as `item_name`) counts as one row read on such a list, because D1 counts the pieces' items as rows. An entry-to-media table would remove that and stays unbuilt; the cost is rows, not time.
+
 ## 0.37.0 (2026-12-21)
 
 Fences inside a company. A collection can be closed to `"*"` (`restricted`), a contributor reads only the drafts it created, a private file opens only for someone who may read an entry holding it, and a key's own rights, drafts and log rows are no longer mixed up with everyone else's: a child key can take a narrower role table, a table of readers only can be invited, and everyone with a key reads the log rows about their own keys. A dogfood trial that ran one femtocms as the business tool of a company with four departments found no bug, but a model with no fence between departments, so one site can now serve a company where each department runs its own part. Database version 20.

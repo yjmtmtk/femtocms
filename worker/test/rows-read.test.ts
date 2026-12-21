@@ -8,7 +8,7 @@ import { app } from "../src/index";
 import { id36, seedBigSite } from "./fixtures/big-site";
 import { paidEnv } from "./fixtures/plan";
 import { rowsDb } from "./fixtures/rows-db";
-import { seedUser, userCtx, userKey } from "./fixtures/users";
+import { ORIGIN, seedUser, userCtx, userKey } from "./fixtures/users";
 import { bootstrapSql } from "../src/core/key-format";
 
 // Rows read (meta.rows_read) by the statements of a request on a site the size of the audit's: 3,000 entries, 1,000 media.
@@ -228,6 +228,12 @@ describe("rows read by media serving", () => {
 // unscoped walk: 94,755, 48,506, 73,006 and 51); a 100-collection scope 355 (902 with every filter), a target 10, a scope
 // on a site without public files 155. 0.37.0: a "*" read probes the collections name index once per walked row with a
 // collection (only collections that still exist count): an unscoped editor reads 102 rows for a 50-row page (51 before).
+// 0.38.0 `after` reads (page statement plus edge statement, the whole request; W = the plan's list maximum, 1,000 Paid, 100 Free;
+// 50-row pages): nothing new (after = the newest id) reads 2 rows in every case; a look 20 rows behind the end 41 rows for admin
+// and the "*" contributor, 43 for a table without "*" (the visible items in those 20 rows: 20 for admin, 0 for the others); a full
+// window from id 1,000 reads, Paid / Free: admin 1,051 / 151 (the page stops at its 50 rows, the edge counts the window), the "*"
+// contributor 1,211 / 281, a table without "*" 1,114 / 214; admin with limit 50 as above. The bounds: nothing new 5, a look 200,
+// a window 5 W + 100.
 describe("rows read by the activity log (50,000 rows)", () => {
   /**
    * A year's log in one statement, a row a minute, by share of every 1,000: 5% user, key and site rows, 1% in "small",
@@ -287,6 +293,54 @@ describe("rows read by the activity log (50,000 rows)", () => {
     expect((await pageRead(cases[3]![1], cases[3]![2])).items.every((i) => i.collection === "small")).toBe(true);
     expect((await pageRead(cases[0]![1])).items.every((i) => ["entry", "media"].includes(i.targetType) && i.collection !== "")).toBe(true);
     for (const [label, read] of Object.entries(measured)) expect(read, label).toBeLessThan(2000);
+  });
+
+  /** What a whole after read (the page statement and the edge statement) read, as `ctx` on `site` with `params`. */
+  async function afterRead(ctx: Ctx, site: typeof env, params: ActivityParams) {
+    const m = rowsDb(env.DB);
+    const page = await listActivity({ ...ctx, env: site, db: m.db }, params);
+    const stmts = m.trips.flat().filter((s) => s.sql.includes("FROM activity"));
+    expect(stmts, JSON.stringify(stmts)).toHaveLength(2);
+    return { read: stmts.reduce((sum, s) => sum + s.read, 0), page };
+  }
+
+  it("an after read costs the window it examines: nothing new 3 rows, a short look under 200, a full window 5 W + 100", { timeout: 120_000 }, async () => {
+    await seedLog();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO collections (id, name, kind, fields, created_at, updated_at) VALUES ('c_big', 'big', 'list', '[]', '2025-01-01', '2025-01-01')"),
+      env.DB.prepare("INSERT INTO entries (id, collection_id, status, data, created_at, updated_at) SELECT target_id, 'c_big', 'published', '{}', at, at FROM activity WHERE target_type = 'entry'"),
+    ]);
+    const max = (await env.DB.prepare("SELECT max(id) AS m FROM activity").first<{ m: number }>())!.m;
+    const callers: [string, Ctx][] = [
+      ["admin", createCtx(env, ORIGIN, "admin", { id: "u_owner", name: "owner" })],
+      ['contributor "*"', userCtx("contributor", "u_co", "co")],
+      ["no *, band", userCtx({ big: "editor", small: "contributor" }, "u_co2", "co2")],
+    ];
+    const sites: [string, typeof env, number][] = [["Paid", paidEnv() as unknown as typeof env, 1000], ["Free", env, 100]];
+    const measured: string[] = [];
+    // `measured` is the line per case a failing bound prints; the numbers are in the comment above the describe.
+    for (const [plan, site, window] of sites) {
+      for (const [who, ctx] of callers) {
+        const label = `${plan}, ${who}`;
+        const nothing = await afterRead(ctx, site, { after: max });
+        expect(nothing.page.items, label).toHaveLength(0);
+        expect(nothing.page.hasMore, label).toBe(false);
+        const typical = await afterRead(ctx, site, { after: max - 20 });
+        const full = await afterRead(ctx, site, { after: 1000 });
+        measured.push(`${label}: nothing ${nothing.read}, typical ${typical.read} (${typical.page.items.length} items), full ${full.read} (${full.page.items.length} items)`);
+        expect(nothing.read, label).toBeLessThanOrEqual(5);
+        expect(typical.read, label).toBeLessThanOrEqual(200);
+        expect(full.read, label).toBeLessThanOrEqual(5 * window + 100);
+        // The window is the most rows one look examines.
+        expect(full.page.nextAfter, label).toBeLessThanOrEqual(1000 + window);
+      }
+      // The dense admin case stops early: a page of 50 reads the 50 rows, not the window.
+      const dense = await afterRead(callers[0]![1], site, { after: 1000, limit: 50 });
+      expect(dense.page.items, plan).toHaveLength(50);
+      measured.push(`${plan}, admin, limit 50: ${dense.read}`);
+      expect(dense.read, plan).toBeLessThanOrEqual(50 + window + 10);
+    }
+    expect(measured).toHaveLength(8);
   });
 
   /** The ids a scoped reader's page should hold, by the plain rule (any plan). */

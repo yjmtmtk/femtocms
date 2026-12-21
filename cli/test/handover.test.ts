@@ -144,11 +144,12 @@ describe("keys create --invite", () => {
   }
   const posts = <T extends { method: string }>(calls: T[]) => calls.filter((c) => c.method === "POST");
 
-  it("makes an invitation: sends invitation: true, builds the note from the ticket and info.invitation.until, and returns { info, invitation } with no key", async () => {
+  it("makes an invitation: sends invitation: true, builds the note from the ticket and info.invitation.until, and returns { info, invitation, ticket } with no key", async () => {
     const s = server();
     const r = await keysCreate(s.client, "hana", { invite: true });
     expect(posts(s.calls)).toEqual([{ method: "POST", path: "/api/users/hana/keys", json: { invitation: true } }]);
-    expect(Object.keys(r).sort()).toEqual(["info", "invitation"]);
+    expect(Object.keys(r).sort()).toEqual(["info", "invitation", "ticket"]);
+    expect((r as { ticket: string }).ticket).toMatch(/^fcmsi_[A-Za-z0-9]{32}$/);
     expect(r.info).toEqual(ticketInfo);
     const note = (r as { invitation: string }).invitation;
     expect(note).toContain('You are invited to the femtocms CMS "Cafe Demo", as Hana (contributor).');
@@ -345,7 +346,7 @@ describe("keys create --invite", () => {
     }
   });
 
-  it("prints only the invitation to stdout; --json prints { info, invitation } with no key", async () => {
+  it("prints only the invitation to stdout; --json prints { info, invitation, ticket } with no key", async () => {
     const s = server();
     vi.stubGlobal("fetch", s.fetchImpl);
     vi.stubEnv("FEMTOCMS_URL", "https://cms.example.com");
@@ -356,8 +357,9 @@ describe("keys create --invite", () => {
     out.length = 0;
     await buildProgram().parseAsync(["node", "femtocms", "--json", "keys", "create", "Hana", "--invite"]);
     const j = JSON.parse(out.join(""));
-    expect(Object.keys(j).sort()).toEqual(["info", "invitation"]);
-    expect(j.invitation).toContain(`Invitation: ${TICKET}`);
+    expect(Object.keys(j).sort()).toEqual(["info", "invitation", "ticket"]);
+    expect(j.ticket).toMatch(/^fcmsi_[A-Za-z0-9]{32}$/);
+    expect(j.invitation).toContain(`Invitation: ${j.ticket}`);
     expect(out.join("")).not.toContain(NEW_KEY);
   });
 

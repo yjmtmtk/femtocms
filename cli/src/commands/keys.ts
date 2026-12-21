@@ -19,8 +19,11 @@ export interface KeysCreateOpts {
   child?: boolean; invite?: boolean; replace?: boolean; label?: string; website?: string; expires?: string; limit?: string[]; ip?: string[]; host?: string[];
   roles?: string;
 }
-/** A new key (`{ key, info }`), or with `--invite` the invitation note (`{ info, invitation }`): the ticket is never printed by itself and there is no key. */
-export type KeysCreateResult = { key: string; info: KeyInfo } | { info: KeyInfo; invitation: string };
+/**
+ * A new key (`{ key, info }`), or with `--invite` the invitation note (`{ info, invitation, ticket }`, no key): `invitation` is the
+ * handover message and `ticket` the `fcmsi_...` text in it, which only `--json` shows (the human output is the note).
+ */
+export type KeysCreateResult = { key: string; info: KeyInfo } | { info: KeyInfo; invitation: string; ticket: string };
 
 export interface KeyInfo {
   id: string; user: { id: string; name: string }; label: string | null; prefix: string; createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
@@ -56,10 +59,11 @@ function whereOf(k: KeyInfo): string {
   return own || "-";
 }
 
-/** The `state` column: `revoked`, else `invited` (an unused invitation that has not ended), `invite expired`, else `active`. */
+/** The `state` column: `revoked`, else `invited` (an unused invitation that has not ended), `invite expired`, else `expired` (past its expiry), else `active`. */
 function stateOf(k: KeyInfo): string {
   if (k.revokedAt) return "revoked";
   if (k.invitation && !k.invitation.used) return k.invitation.until && Date.parse(k.invitation.until) > Date.now() ? "invited" : "invite expired";
+  if (k.expired) return "expired";
   return "active";
 }
 
@@ -105,7 +109,7 @@ async function revokeUnruled(client: FemtoClient, id: string): Promise<never> {
 
 /**
  * Creates a key for an existing user and prints it once; the server never shows it again.
- * With `invite` it makes an invitation instead (`{ info, invitation }`, no key): the person exchanges its one-time ticket once for
+ * With `invite` it makes an invitation instead (`{ info, invitation, ticket }`, no key): the person exchanges its one-time ticket once for
  * their own key, and `invitation` is the handover message that holds it; `website` (only with `invite`) adds its Website line.
  * The user's role and the site name are read first, so a submitter, an unknown user or a failed read leaves no unused invitation behind.
  */
@@ -170,7 +174,7 @@ export async function keysCreate(client: FemtoClient, user: string | undefined, 
     version: VERSION,
     website: opts.website,
   });
-  return { info, invitation };
+  return { info, invitation, ticket };
 }
 
 /**

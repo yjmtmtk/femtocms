@@ -709,15 +709,16 @@ describe("media / preview", () => {
     expect(mediaUrlText({ url: "U", expiresAt: "T" })).toBe("U\nWorks until T.");
   });
 
-  it("a private item is stored with its link and its end, a public one as before", () => {
-    const text = storedText("Uploaded")({ id: "m_000000000001", version: 1, private: "applications", stableUrl: null, url: "https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s", urlExpiresAt: "T" });
-    expect(text).toBe(
-      "Uploaded: m_000000000001 (version 1, private to applications)  https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s\n" +
-      "The link works until T; femtocms media url m_000000000001 makes a new one.",
-    );
+  it("a private item is stored without its signed link, with the line that makes a new one; a public one as before", () => {
+    const signed = "https://cms.test/media/m_000000000001/a.png?v=1&exp=1&sig=s";
+    const text = storedText("Uploaded")({ id: "m_000000000001", version: 1, private: "applications", stableUrl: null, url: signed, urlExpiresAt: "T" });
+    expect(text).toBe("Uploaded: m_000000000001 (version 1, private to applications)\nA link that ends: femtocms media url m_000000000001");
+    expect(text).not.toContain("sig=");
     expect(storedText("Uploaded")({ id: "m_1", version: 1, private: false, url: "U" })).toBe("Uploaded: m_1 (version 1)  U");
     expect(storedText("Copied")({ id: "m_2", version: 1, private: "staff", url: "U", urlExpiresAt: "T" }))
-      .toBe("Copied: m_2 (version 1, private to staff)  U\nThe link works until T; femtocms media url m_2 makes a new one.");
+      .toBe("Copied: m_2 (version 1, private to staff)\nA link that ends: femtocms media url m_2");
+    expect(storedText("Uploaded")({ id: "m_3", version: 1, private: "staff", url: "U", warning: "w" }))
+      .toBe("Uploaded: m_3 (version 1, private to staff)\nA link that ends: femtocms media url m_3\nWarning: w");
   });
 
   it("the media list shows each file's collection in its private column", () => {
@@ -1611,7 +1612,7 @@ describe("commander wiring", () => {
     await run("keys", "list");
     const lines = out.join("").split("\n");
     expect(lines[1]).toMatch(/\s2999-01-01T00:00:00\.000Z\s+5\/minute 2\/5, 100\/day 40\/100\s+-\s+-\s+-\s+active$/);
-    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+-\s+-\s+-\s+active$/);
+    expect(lines[2]).toMatch(/\s2020-01-01T00:00:00\.000Z expired\s+-\s+-\s+-\s+-\s+expired$/);
     expect(lines[3]).toMatch(/\s-\s+-\s+-\s+-\s+-\s+active$/);
   });
 
@@ -1849,6 +1850,42 @@ describe("commander wiring", () => {
     expect(lines[8]).toMatch(/\shost a\.example\.com\s+-\s+active$/);
   });
 
+  it("a 401 Invalid API key from any command prints the CLI's hint, not the server's", async () => {
+    vi.stubGlobal("fetch", (async () => Response.json({ error: { code: "unauthorized", message: "Invalid API key", hint: "Send the key in the Authorization header" } }, { status: 401 })) as typeof fetch);
+    await expect(run("keys", "list")).rejects.toThrow();
+    expect(err.join("")).toContain("Hint: Check that you copied the whole key (fcms_ and 32 letters and digits). A revoked key cannot be used: ask whoever gave it to you for a new invitation.");
+    expect(err.join("")).not.toContain("Authorization header");
+    err.length = 0;
+    await expect(run("entries", "list", "news")).rejects.toThrow();
+    expect(err.join("")).toContain("Hint: Check that you copied the whole key");
+    expect(err.join("")).not.toContain("Authorization header");
+  });
+
+  it("keys list state: expired for an unrevoked key past its expiry, after revoked, invited and invite expired", async () => {
+    const base = { user: { id: "u_1", name: "hana" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null, where: null, refusedAt: null, expiresAt: "2026-12-10T00:00:00.000Z", expired: true };
+    const r = recorder({
+      "GET /api/keys": {
+        items: [
+          { ...base, id: "k_1" },
+          { ...base, id: "k_2", revokedAt: "2026-12-02T00:00:00.000Z" },
+          { ...base, id: "k_3", invitation: { until: "2099-01-01T00:00:00.000Z", used: false } },
+          { ...base, id: "k_4", invitation: { until: "2020-01-01T00:00:00.000Z", used: false } },
+          { ...base, id: "k_5", invitation: { until: null, used: true } },
+          { ...base, id: "k_6", expired: false, expiresAt: "2099-01-01T00:00:00.000Z" },
+        ],
+      },
+    });
+    vi.stubGlobal("fetch", r.fetchImpl);
+    await run("keys", "list");
+    const lines = out.join("").split("\n");
+    expect(lines[1]).toMatch(/\sexpired$/);
+    expect(lines[2]).toMatch(/\srevoked$/);
+    expect(lines[3]).toMatch(/\sinvited$/);
+    expect(lines[4]).toMatch(/\sinvite expired$/);
+    expect(lines[5]).toMatch(/\sexpired$/);
+    expect(lines[6]).toMatch(/\sactive$/);
+  });
+
   it("keys list shows a child key's own table in roles, - for none", async () => {
     const base = { user: { id: "u_1", name: "hana" }, label: null, prefix: "fcms_AbCdEfGhIjK", createdAt: "2026-12-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, parentKeyId: null, clientId: null, where: null, refusedAt: null };
     const r = recorder({
@@ -1940,6 +1977,23 @@ describe("commander wiring", () => {
     out.length = 0;
     await run("--json", "usage");
     expect(JSON.parse(out.join(""))).toEqual(usage);
+  });
+
+  it("media upload --private prints no signed link; --json prints the API answer unchanged", async () => {
+    const answer = { id: "m_000000000009", filename: "a.pdf", size: 5, version: 1, private: "applications", stableUrl: null, url: "https://cms.test/media/m_000000000009/a.pdf?v=1&exp=9&sig=SECRETSIG", urlExpiresAt: "2026-12-22T00:00:00.000Z" };
+    const served = recorder({ "POST /api/media": answer });
+    vi.stubGlobal("fetch", served.fetchImpl);
+    await run("media", "upload", file("a.pdf", "hello"), "--private", "applications");
+    expect(out.join("")).toBe("Uploaded: m_000000000009 (version 1, private to applications)\nA link that ends: femtocms media url m_000000000009\n");
+    expect(out.join("")).not.toContain("SECRETSIG");
+    out.length = 0;
+    await run("--json", "media", "upload", file("a.pdf", "hello"), "--private", "applications");
+    expect(JSON.parse(out.join(""))).toEqual(answer);
+    out.length = 0;
+    const pub = { id: "m_00000000000a", filename: "a.png", size: 5, version: 1, private: false, url: "https://cms.test/media/m_00000000000a/a.png?v=1" };
+    vi.stubGlobal("fetch", recorder({ "POST /api/media": pub }).fetchImpl);
+    await run("media", "upload", file("a.png", "hello"));
+    expect(out.join("")).toBe(`Uploaded: m_00000000000a (version 1)  ${pub.url}\n`);
   });
 
   it("media upload prints Already uploaded for the server's existing answer; --json keeps existing: true", async () => {

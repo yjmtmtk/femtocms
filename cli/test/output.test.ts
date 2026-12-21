@@ -90,6 +90,32 @@ describe("printError", () => {
     });
   });
 
+  describe("401 Invalid API key", () => {
+    const HINT = "Check that you copied the whole key (fcms_ and 32 letters and digits). A revoked key cannot be used: ask whoever gave it to you for a new invitation.";
+    const invalid = (hint?: string) => new ApiError(401, "unauthorized", "Invalid API key", { hint });
+
+    it("prints the CLI's hint in place of the server's, for humans and --json", () => {
+      expect(() => printError(invalid("Send the key in the Authorization header"), { json: false })).toThrow("exit");
+      expect(err.join("")).toBe(`Error: Invalid API key\nHint: ${HINT}\n`);
+      err.length = 0;
+      expect(() => printError(invalid("Send the key in the Authorization header"), { json: true })).toThrow("exit");
+      expect(JSON.parse(err.join(""))).toEqual({ error: { code: "unauthorized", message: "Invalid API key", hint: HINT } });
+    });
+
+    it("adds the hint when the server sent none", () => {
+      expect(() => printError(invalid(), { json: false })).toThrow("exit");
+      expect(err.join("")).toContain(`Hint: ${HINT}`);
+    });
+
+    it("leaves other 401s and other statuses with this message alone", () => {
+      expect(() => printError(new ApiError(401, "unauthorized", "Key expired", { hint: "H1" }), { json: false })).toThrow("exit");
+      expect(() => printError(new ApiError(403, "forbidden", "Invalid API key", { hint: "H2" }), { json: false })).toThrow("exit");
+      expect(err.join("")).toContain("Hint: H1");
+      expect(err.join("")).toContain("Hint: H2");
+      expect(err.join("")).not.toContain("copied the whole key");
+    });
+  });
+
   it("errors other than ApiError exit with code 2", () => {
     expect(() => printError(new Error("boom"), { json: false })).toThrow("exit");
     expect(exits).toEqual([2]);

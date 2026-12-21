@@ -1,10 +1,20 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { ACTIONS, ENTRY_TITLE_SQL, entryAction, LABEL_MAX, listActivity, logRows, logSelect, type ActivityParams, type ActivityRow } from "../src/core/activity";
+import {
+  ACTIONS, ENTRY_TITLE_SQL, entryAction, LABEL_MAX, listActivity, logRows, logSelect, type ActivityAfterPage, type ActivityItem, type ActivityParams,
+  type ActivityRow,
+} from "../src/core/activity";
+import { createCollection } from "../src/core/collections";
 import { createCtx, type CallerKey, type Ctx } from "../src/core/context";
-import { createKey } from "../src/core/keys";
+import { createEntry, publishEntry } from "../src/core/entries";
+import { createKey, issueChildKey } from "../src/core/keys";
+import { uploadMedia } from "../src/core/media";
 import { entryTitle } from "../src/core/revisions";
+import { emptyTrash, trashCollection, trashEntry } from "../src/core/trash";
 import type { FieldDef } from "../src/core/types";
+import { addUser } from "../src/core/users";
+import { OWNER_KEY, api, json, withOwner } from "./fixtures/http";
+import { fixtures } from "./fixtures/images";
 import { paidEnv } from "./fixtures/plan";
 import { childKey, ORIGIN, seedUser, testKey, userCtx } from "./fixtures/users";
 
@@ -416,5 +426,222 @@ describe("reading the log", () => {
     ]);
     // Filters and paging count only the rows a manager sees.
     expect(await read({ action: "key.", limit: 1 }, mia())).toMatchObject({ items: [{ targetId: edKey.id }], hasMore: false });
+  });
+
+  describe("reading after a row id", () => {
+    const readAfter = async (params: ActivityParams, ctx: Ctx = owner()) => (await read(params, ctx)) as ActivityAfterPage;
+    const site = (ctx: Ctx, n: number) =>
+      log(ctx, ...Array.from({ length: n }, (): ActivityRow => ({ action: "webhook.clear", targetType: "site", targetId: null })));
+    const ids = async () => (await env.DB.prepare("SELECT id FROM activity ORDER BY id").all<{ id: number }>()).results.map((r) => r.id);
+
+    it("after mode answers oldest first with exactly items, limit, after, nextAfter, hasMore", async () => {
+      await site(as(owner(), "2026-12-17T01:00:00.000Z"), 1);
+      await site(as(owner(), "2026-12-17T02:00:00.000Z"), 1);
+      await site(as(owner(), "2026-12-17T03:00:00.000Z"), 1);
+      const all = await ids();
+      const r = await readAfter({ after: 0 });
+      expect(Object.keys(r).sort()).toEqual(["after", "hasMore", "items", "limit", "nextAfter"]);
+      expect(r.items.map((i) => i.id)).toEqual(all);
+      expect(r).toMatchObject({ limit: 50, after: 0, nextAfter: all[2], hasMore: false });
+      // Each item is the same as the newest-first log shows it.
+      expect(r.items).toEqual((await read({})).items.reverse());
+    });
+
+    it("a filled page continues at its last row", async () => {
+      await site(as(owner(), NOW), 5);
+      const all = await ids();
+      const first = await readAfter({ after: 0, limit: 2 });
+      expect(first.items.map((i) => i.id)).toEqual(all.slice(0, 2));
+      expect(first).toMatchObject({ nextAfter: all[1], hasMore: true });
+      const seen = [...first.items.map((i) => i.id)];
+      let page = first;
+      while (page.hasMore) {
+        page = await readAfter({ after: page.nextAfter, limit: 2 });
+        seen.push(...page.items.map((i) => i.id));
+      }
+      expect(seen).toEqual(all);
+      expect(page).toMatchObject({ nextAfter: all[4], hasMore: false });
+      // A page that fills up exactly on the newest row has nothing more.
+      expect(await readAfter({ after: all[2]!, limit: 2 })).toMatchObject({ items: [{ id: all[3] }, { id: all[4] }], nextAfter: all[4], hasMore: false });
+    });
+
+    it("after beyond the newest row, and on an empty log, gives nextAfter = after", async () => {
+      expect(await readAfter({ after: 0 })).toEqual({ items: [], limit: 50, after: 0, nextAfter: 0, hasMore: false });
+      await site(as(owner(), NOW), 3);
+      expect(await readAfter({ after: 999999 })).toEqual({ items: [], limit: 50, after: 999999, nextAfter: 999999, hasMore: false });
+    });
+
+    it("rows written between looks appear once, ties in id order", async () => {
+      await site(as(owner(), "2026-12-17T02:00:00.000Z"), 2);
+      const first = await readAfter({ after: 0 });
+      expect(first.items).toHaveLength(2);
+      // Three more: two at the same time as the rows already read, one earlier than them.
+      await site(as(owner(), "2026-12-17T02:00:00.000Z"), 1);
+      await site(as(owner(), "2026-12-17T01:00:00.000Z"), 1);
+      await site(as(owner(), "2026-12-17T02:00:00.000Z"), 1);
+      const added = (await ids()).slice(2);
+      const next = await readAfter({ after: first.nextAfter });
+      expect(next.items.map((i) => [i.id, i.at])).toEqual([
+        [added[0], "2026-12-17T02:00:00.000Z"], [added[1], "2026-12-17T01:00:00.000Z"], [added[2], "2026-12-17T02:00:00.000Z"],
+      ]);
+      expect(next).toMatchObject({ nextAfter: added[2], hasMore: false });
+      expect(await readAfter({ after: next.nextAfter })).toMatchObject({ items: [], nextAfter: added[2], hasMore: false });
+    });
+
+    it("one look examines at most the window", async () => {
+      await seedUser("u_rita", "rita", "reader");
+      await site(as(owner(), NOW), 250); // rows a reader may not read
+      await log(as(owner(), NOW), { action: "user.update", targetType: "user", targetId: "u_rita" });
+      const all = await ids();
+      const rita = userCtx("reader", "u_rita", "rita");
+      const one = await readAfter({ after: 0 }, rita);
+      expect(one).toMatchObject({ items: [], nextAfter: all[99], hasMore: true });
+      const two = await readAfter({ after: one.nextAfter }, rita);
+      expect(two).toMatchObject({ items: [], nextAfter: all[199], hasMore: true });
+      const three = await readAfter({ after: two.nextAfter }, rita);
+      expect(three).toMatchObject({ items: [{ id: all[250], action: "user.update", targetId: "u_rita" }], nextAfter: all[250], hasMore: false });
+      // On Workers Paid the window is 1,000 rows: one look.
+      expect(await readAfter({ after: 0 }, { ...rita, env: paidEnv() })).toMatchObject({
+        items: [{ id: all[250] }], nextAfter: all[250], hasMore: false,
+      });
+    });
+
+    it("after mode reads exactly what the newest-first log shows, for every kind of caller", { timeout: 180_000 }, async () => {
+      // A clock that only moves forward: newest first is then id descending, and its reverse is the after order.
+      let tick = Date.parse("2026-12-01T00:00:00.000Z");
+      const clock = () => new Date((tick += 1000));
+      const restricted = ["vault"];
+      await seedUser("u_owner", "owner", "admin");
+      await seedUser("u_mia", "mia", "manager");
+      await seedUser("u_ed", "ed", { "*": "editor" });
+      await seedUser("u_co", "co", { "*": "contributor" });
+      await seedUser("u_mix", "mix", { news: "editor", inbox: "contributor" });
+      await seedUser("u_sc", "sc", "editor", { collections: ["news"] });
+      await seedUser("u_rita", "rita", "reader");
+      await seedUser("u_dee", "dee", { news: "editor" }, { canInvite: true });
+      const boot: Ctx = { ...owner(), now: clock };
+      const keyOf = async (user: string) => (await createKey(boot, user)).info.id;
+      const k = {
+        owner: await keyOf("u_owner"), mia: await keyOf("u_mia"), ed: await keyOf("u_ed"), co: await keyOf("u_co"), mix: await keyOf("u_mix"),
+        sc: await keyOf("u_sc"), rita: await keyOf("u_rita"), dee: await keyOf("u_dee"),
+      };
+      /** Contexts as authentication builds them, each on its own key. */
+      const ctxs = {
+        owner: { ...owner(), key: testKey(k.owner, "cli") },
+        ownerChild: { ...owner(), key: childKey("k_app", k.owner) },
+        mia: { ...userCtx("manager", "u_mia", "mia", null, { restricted }), key: testKey(k.mia, "claude.ai") },
+        co: { ...userCtx({ "*": "contributor" }, "u_co", "co", null, { restricted }), key: testKey(k.co, "cli") },
+        ed: { ...userCtx({ "*": "editor" }, "u_ed", "ed", null, { restricted }), key: testKey(k.ed, "cli") },
+        mix: { ...userCtx({ news: "editor", inbox: "contributor" }, "u_mix", "mix", null, { restricted }), key: testKey(k.mix, "cli") },
+        sc: { ...userCtx("editor", "u_sc", "sc", ["news"], { restricted }), key: testKey(k.sc, "cli") },
+        rita: { ...userCtx("reader", "u_rita", "rita", null, { restricted }), key: testKey(k.rita, "cli") },
+        dee: { ...userCtx({ news: "editor" }, "u_dee", "dee", null, { canInvite: true, restricted }), key: testKey(k.dee, "cli") },
+      } satisfies Record<string, Ctx>;
+      const by = <C extends Ctx>(ctx: C): C => ({ ...ctx, now: clock });
+      const adm = by(ctxs.owner);
+      let n = 0;
+      const bytes = () => new Uint8Array([...fixtures.png, ...String(++n).split("").map(Number)]);
+      const png = (ctx: Ctx, opts?: { private: string }) =>
+        uploadMedia(by(ctx), { bytes: bytes(), filename: `f${n}.png`, mimeType: "image/png" }, opts);
+
+      const title = [{ name: "title", type: "text" }];
+      await createCollection(adm, { name: "news", fields: title });
+      await createCollection(adm, { name: "pages", fields: title });
+      await createCollection(adm, { name: "inbox", public: false, fields: title });
+      await createCollection(adm, { name: "vault", restricted: true, fields: title });
+      await createCollection(adm, { name: "old", fields: title });
+      // A collection deleted for good, its rows left in the log.
+      await createCollection(adm, { name: "gone", fields: title });
+      await createEntry(adm, "gone", { data: { title: "g" }, status: "published" });
+      await trashCollection(adm, "gone");
+      await emptyTrash(adm);
+      await createEntry(adm, "old", { data: { title: "o" }, status: "published" });
+      // An invitee of the delegate, and an invitation for them.
+      const { user: hana } = await addUser(by(ctxs.dee), { name: "hana", roles: { news: "contributor" } });
+      await createKey(by(ctxs.dee), "hana", { invitation: true });
+      await issueChildKey(adm, { parentKeyId: k.ed, clientId: "c", label: "app" });
+      await issueChildKey(adm, { parentKeyId: k.owner, clientId: "c", label: "app" });
+
+      let target = "";
+      for (let i = 0; i < 26; i++) {
+        await createEntry(adm, "news", { data: { title: `n${i}` }, status: "published" });
+        const draft = await createEntry(by(ctxs.co), "news", { data: { title: `co${i}` } });
+        if (i === 0) target = draft.id;
+        if (i % 3 === 0) await publishEntry(by(ctxs.sc), "news", draft.id);
+        const inbox = await createEntry(by(ctxs.mix), "inbox", { data: { title: `mx${i}` } });
+        if (i % 4 === 1) await publishEntry(adm, "inbox", inbox.id);
+        const page = await createEntry(by(ctxs.ed), "pages", { data: { title: `p${i}` } });
+        await publishEntry(by(ctxs.ed), "pages", page.id);
+        await createEntry(adm, "vault", { data: { title: `v${i}` }, status: i % 2 ? "published" : "draft" });
+        await png(adm);
+        await png(ctxs.mix, { private: "inbox" });
+        if (i % 2 === 0) await png(adm, { private: "inbox" });
+        if (i % 3 === 1) await png(ctxs.co);
+        if (i % 5 === 2) await trashEntry(adm, "news", draft.id);
+        if (i % 4 === 0) {
+          await log(adm, { action: "user.update", targetType: "user", targetId: "u_rita" }, { action: "user.update", targetType: "user", targetId: hana.id });
+          await log(by(ctxs.rita), { action: "key.update", targetType: "key", targetId: k.rita });
+          await log(by(ctxs.mia), { action: "user.update", targetType: "user", targetId: "u_co" }, { action: "key.update", targetType: "key", targetId: k.owner });
+          await log(adm, { action: "webhook.set", targetType: "site", targetId: null });
+          await log(adm, { action: "media.delete", targetType: "media", targetId: `m_old${i}`, collection: "" });
+          await log(adm, { action: "entry.update", targetType: "entry", targetId: `e_gone${i}`, collection: "gone" });
+        }
+        if (i === 13) await trashCollection(adm, "old");
+      }
+      const total = (await ids()).length;
+      expect(total).toBeGreaterThanOrEqual(250);
+
+      const filters: ActivityParams[] = [{}, { collection: "news" }, { action: "entry." }, { target }];
+      const sizes = new Set<number>();
+      for (const [name, ctx] of Object.entries(ctxs)) {
+        for (const filter of filters) {
+          const newestFirst = (await listActivity({ ...ctx, env: paidEnv() }, { ...filter, limit: 1000 })).items;
+          expect(newestFirst.length, name).toBeLessThan(1000);
+          const collected: ActivityItem[] = [];
+          let after = 0;
+          for (let pages = 0; ; pages++) {
+            expect(pages, `${name} ${JSON.stringify(filter)}`).toBeLessThan(total);
+            const page = (await listActivity(ctx, { ...filter, after, limit: 7 })) as ActivityAfterPage;
+            expect(page.items.length).toBeLessThanOrEqual(7);
+            expect(page.nextAfter).toBeGreaterThanOrEqual(after);
+            collected.push(...page.items);
+            after = page.nextAfter;
+            if (!page.hasMore) break;
+          }
+          expect(collected, `${name} ${JSON.stringify(filter)}`).toEqual(newestFirst.reverse());
+          if (Object.keys(filter).length === 0) sizes.add(collected.length);
+        }
+      }
+      // The callers read different parts of the log: the test is not one view nine times.
+      expect(sizes.size).toBeGreaterThanOrEqual(7);
+    });
+
+    it("after must be a non-negative whole number and never goes with offset", async () => {
+      for (const [after, received] of [[-1, "-1"], [1.5, "1.5"], [NaN, "NaN"], [2 ** 53, "9007199254740992"]] as const) {
+        await expect(read({ after }), received).rejects.toMatchObject({
+          code: "bad_request", message: `Invalid after (received "${received}")`, hint: expect.stringContaining("nextAfter"),
+        });
+      }
+      const err = await read({ after: 5, offset: 0 }).then(() => null, (e: unknown) => e as { code: string; message: string; hint: string });
+      expect(err).toMatchObject({ code: "bad_request", message: "after and offset do not go together" });
+      expect(err!.hint).toContain("nextAfter");
+    });
+
+    it("GET /api/activity takes after", async () => {
+      await withOwner();
+      const ok = await api("GET", "/api/activity?after=0", { key: OWNER_KEY });
+      expect(ok.status).toBe(200);
+      expect(await json(ok)).toEqual({ items: [], limit: 50, after: 0, nextAfter: 0, hasMore: false });
+      for (const value of ["abc", "-1", "", "1.5", "%205", "9007199254740992", "1e3"]) {
+        const res = await api("GET", `/api/activity?after=${value}`, { key: OWNER_KEY });
+        expect(res.status, value).toBe(400);
+        expect((await json(res)).error, value).toMatchObject({ code: "bad_request", message: `Invalid after (received "${decodeURIComponent(value)}")` });
+      }
+      const both = await api("GET", "/api/activity?after=1&offset=0", { key: OWNER_KEY });
+      expect(both.status).toBe(400);
+      expect((await json(both)).error).toEqual({
+        code: "bad_request", message: "after and offset do not go together", hint: "after continues from nextAfter; drop offset.",
+      });
+    });
   });
 });

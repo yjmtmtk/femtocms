@@ -90,7 +90,7 @@ const PEOPLE_NOTE =
   "Send it only to that person (for example by email with your own tools), never anywhere public, and never exchange it yourself. " +
   "If they say it was already used and they did not use it, revoke that key (with your own key, in the CLI or the HTTP API) and invite them again. " +
   "Re-inviting someone gives them a new invitation and never changes their role (update_user does); replace: true also revokes their other keys (on yourself, the key this session is connected with too, so this connection ends). " +
-  "remove_user revokes all of their keys and invitations; invite_user with the same name brings them back. " +
+  "remove_user revokes all of their keys and invitations; invite_user with the same name brings them back. Choose the role by what the person does, whatever the work: a contributor writes their own drafts and an editor finalizes them (an article's writer, someone who files an expense or a daily report); an editor reads, changes and publishes everyone's entries (whoever checks or approves, and people who must read each other's drafts). " +
   "invite_user takes where to limit the new key to some IP ranges or host names.";
 
 describe("tool list", () => {

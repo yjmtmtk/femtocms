@@ -560,10 +560,10 @@ A **user** is a person, or a service such as a website's server. It has a unique
 
 **The model.** What a key may do comes from its user: the **role table** says what kind of operation, in which collection (see [Role table](#role-table-a-role-per-collection)). A key adds only three limits of its own: an **expiry** (when it stops working), **write limits** (how many writes it may make per minute, hour, day, month or year), see [Key expiry and write limits](#key-expiry-and-write-limits), and **where** it may be used from (IP ranges and host names), see [Where a key may be used from](#where-a-key-may-be-used-from). So the owner can hand out a key and know how far it reaches: to an outside writer who works in one collection, to a temporary helper whose key ends on a date, to a public web form that can only create drafts, a few a minute, to a server with a fixed address. Judgments that depend on the data (did two people approve) are not roles: the AI makes them for trusted staff, and for visitors the flow takes two steps (the visitor sends a request, the AI or staff confirms it). Seats or stock that must not run out are a [ledger](#ledgers). Expiry, write limits and where belong to the key, not the user: a user's keys may differ, and a new key starts without them unless given (a key that has a where rule passes it on, see below). When rights must differ, give each holder its own user.
 
-A role is how far an operation reaches:
+A role is how far an operation reaches, whatever the work is (articles, expenses, daily reports, bookings):
 
-- **contributor**: what no page shows (their own drafts and uploads).
-- **editor**: what pages show, through operations that can be undone (publish, unpublish, trash and restore, replace).
+- **contributor**: what no page shows (their own drafts and uploads). They write, and an editor finalizes: an article's writer, someone who files an expense or a daily report.
+- **editor**: what pages show, through operations that can be undone (publish, unpublish, trash and restore, replace). They finalize: whoever checks articles, approves expenses, or runs a department's collections. People who must read or change each other's drafts are editors too. In a collection that is not public, publishing releases an entry inside the company, not on a page.
 - **manager**: what cannot be undone (emptying the trash), and people. The one exception is open to every role that uploads: deleting your own upload for good while nothing mentions it.
 - **admin**: the shape of the site (collections and restoring them, import, export, reset, webhook), and admin, reader and submitter users and keys.
 
